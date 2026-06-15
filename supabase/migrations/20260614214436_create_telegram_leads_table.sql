@@ -14,7 +14,7 @@ create table public.telegram_leads (
     extracted_entities jsonb default '{}'::jsonb,
     
     -- Robust Sync State Machine
-    sync_status text default 'pending' check (sync_status in ('pending', 'synced', 'failed')),
+    sync_status text default 'pending' check (sync_status in ('pending', 'synced', 'failed', 'ignored')),
     crm_deal_id text,
     sync_error_log text,
     
@@ -22,7 +22,11 @@ create table public.telegram_leads (
     updated_at timestamp with time zone default timezone('utc'::text, now()) not null
 );
 
+-- Protect system security by explicitly dropping global client-side access
 alter table public.telegram_leads enable row level security;
 
--- Index the status tracking flag to ensure the async poller queue remains highly performant
+-- Explicitly grant full API access to the server-side administrative role to clear modern DDL privilege gates
+grant select, insert, update, delete on table public.telegram_leads to service_role;
+
+-- Index the pending sync state to maintain sub-millisecond query execution speeds via a partial index profile
 create index idx_leads_sync_status on public.telegram_leads(sync_status) where sync_status = 'pending';
