@@ -9,7 +9,7 @@ const DB_TIMEOUT = "DB_TIMEOUT";
 // ------------------------------------------------------------------
 // Background Worker: LLM Extraction & DB Update
 // ------------------------------------------------------------------
-async function processAndEnrichLead(rowId: string, rawMessage: string, ctx: { supabaseAdmin: SupabaseClient<Database> }) {
+async function processAndEnrichLead(rowId: string, rawMessage: string, meta: { telegram_user_id: number; username: string }, ctx: { supabaseAdmin: SupabaseClient<Database> }) {
   try {
     console.log(`[Background] Initiating LLM extraction for row: ${rowId}`);
     
@@ -31,7 +31,7 @@ async function processAndEnrichLead(rowId: string, rawMessage: string, ctx: { su
 
     // 2. Execute the Strict Structured Call
     const completion = await openai.chat.completions.create({
-      model: "gpt-4o-mini", // Standardizing on the optimal mini model for speed/cost
+      model: "gpt-5.4-mini", // Standardizing on the optimal mini model for speed/cost
       messages: [
         { role: "system", content: systemPrompt },
         { role: "user", content: rawMessage }
@@ -63,7 +63,10 @@ async function processAndEnrichLead(rowId: string, rawMessage: string, ctx: { su
               extracted_entities: {
                 type: "object",
                 properties: {
-                  estimated_budget: { type: ["string", "null"], description: "e.g., '$5k', 'tight budget'" },
+                  estimated_budget: { 
+                    type: ["number", "null"], 
+                    description: "The exact numeric value of the budget. Convert abbreviations like 'k' or 'm' into full numbers (e.g., 300000). If no exact number is given, output null." 
+                  },
                   estimated_timeline: { type: ["string", "null"], description: "e.g., 'ASAP', 'next month'" },
                   company_name: { type: ["string", "null"] },
                   technical_tags: {
@@ -90,12 +93,148 @@ async function processAndEnrichLead(rowId: string, rawMessage: string, ctx: { su
     const extraction = JSON.parse(rawContent);
     console.log(`[Background] Extraction successful:`, extraction);
 
-    // 4. Dynamic State Routing
-    // If it's spam or low confidence, we terminal-state it immediately.
-    // Otherwise, we set it to 'synced' (acting as our HubSpot stub for now).
-    const isNoise = extraction.triage_category === 'spam_or_noise' || extraction.confidence_score < 0.5;
-    const finalStatus = isNoise ? 'ignored' : 'synced';
+    let finalStatus = 'ignored';
+    let crmDealId: string | null = null;
 
+    // Only sync to HubSpot if it's a valid, high-confidence message
+    if (extraction.triage_category !== 'spam_or_noise' && extraction.confidence_score >= 0.5) {
+      
+      const hsToken = Deno.env.get("HUBSPOT_ACCESS_TOKEN");
+      if (!hsToken) throw new Error("Missing HubSpot Service Key");
+
+      const hsHeaders = {
+        "Authorization": `Bearer ${hsToken}`,
+        "Content-Type": "application/json"
+      };
+
+      const hubspotBaseUrl = "https://api.hubapi.com/crm/objects/2026-03";
+      
+      // Fetch parameters cleanly from your metadata contract
+      const telegramUserIdString = meta.telegram_user_id.toString();
+      const displayName = meta.username;
+
+      // ==========================================
+      // PHASE 1: Search & Deduplicate Contact
+      // ==========================================
+      const targetProperty = "telegram_user_id"; 
+      
+      const searchPayload = {
+        filterGroups: [{
+          filters: [{ propertyName: targetProperty, operator: "EQ", value: telegramUserIdString }]
+        }]
+      };
+
+      console.log(`[HubSpot] Searching Contacts against property: ${targetProperty}`);
+
+      let contactId = "";
+
+      try {
+        const searchRes = await fetch(`${hubspotBaseUrl}/contacts/search`, {
+          method: "POST",
+          headers: hsHeaders,
+          body: JSON.stringify(searchPayload)
+        });
+        
+        const searchData = await searchRes.json();
+        
+        if (searchRes.ok) {
+          if (searchData.results && searchData.results.length > 0) {
+            contactId = searchData.results[0].id;
+            console.log(`[HubSpot] Match found in search index: ${contactId}`);
+          } else {
+            console.log(`[HubSpot] No existing record found in search index.`);
+          }
+        } else {
+          // Gracefully intercept the unindexed schema error without crashing execution
+          console.warn(`[HubSpot Search Warning] Search API cluster has not indexed '${targetProperty}' yet. Forcing baseline Contact creation...`);
+        }
+      } catch (searchErr) {
+        console.error(`[HubSpot Search Exception]:`, searchErr);
+      }
+      
+      // ==========================================
+      // PHASE 2: Upsert Contact
+      // ==========================================
+      if (contactId) {
+        console.log(`[HubSpot] Proceeding with existing Contact ID: ${contactId}`);
+      } else {
+        console.log(`[HubSpot] Generating a fresh Contact record to kickstart index mapping...`);
+        
+        const nameParts = displayName.split(" ");
+        const firstName = nameParts[0] || "Unknown";
+        const lastName = nameParts.slice(1).join(" ") || "";
+
+        const createRes = await fetch(`${hubspotBaseUrl}/contacts`, {
+          method: "POST",
+          headers: hsHeaders,
+          body: JSON.stringify({
+            properties: {
+              firstname: firstName,
+              lastname: lastName,
+              [targetProperty]: telegramUserIdString
+            }
+          })
+        });
+        
+        const createData = await createRes.json();
+        if (!createRes.ok) {
+          console.error("[HubSpot Contact Creation Error]", JSON.stringify(createData, null, 2));
+          throw new Error("Failed to create Contact record in HubSpot");
+        }
+        
+        contactId = createData.id;
+        console.log(`[HubSpot] Contact created successfully. Record ID: ${contactId}`);
+        console.log(`[HubSpot] Indexing triggered. Future search requests will now resolve normally.`);
+      }
+
+      // ==========================================
+      // PHASE 3: Conditional Deal Generation
+      // ==========================================
+      if (extraction.triage_category === 'sales_lead') {
+        const cleanBudget = extraction.extracted_entities.estimated_budget !== null 
+          ? extraction.extracted_entities.estimated_budget.toString() 
+          : "";
+
+        const dealPayload: any = {
+          properties: {
+            dealname: `Inbound Telegram Lead: ${meta.username}`,
+            pipeline: "default",
+            dealstage: "appointmentscheduled",
+            description: extraction.lead_pain_point || "No pain point extracted."
+          },
+          associations: [
+            {
+              to: { id: contactId },
+              types: [{ associationCategory: "HUBSPOT_DEFINED", associationTypeId: 3 }] 
+            }
+          ]
+        };
+
+        // HubSpot throws a 400 error if we send an empty string for a numeric field.
+        // We must only attach the amount property if we successfully extracted a number.
+        if (cleanBudget) {
+          dealPayload.properties.amount = cleanBudget;
+        }
+
+        const dealRes = await fetch(`${hubspotBaseUrl}/deals`, {
+          method: "POST",
+          headers: hsHeaders,
+          body: JSON.stringify(dealPayload)
+        });
+
+        const dealData = await dealRes.json();
+        if (!dealRes.ok) {
+          console.error("[HubSpot Deal Creation Error]", JSON.stringify(dealData, null, 2));
+          throw new Error("Failed to create Deal in HubSpot");
+        }
+        
+        crmDealId = dealData.id;
+        console.log(`[HubSpot] Created Deal ${crmDealId} and linked to Contact ${contactId}`);
+      }
+
+      finalStatus = 'synced';
+    }
+    
     // 5. Commit the final payload back to Postgres
     const supabaseAdmin = ctx.supabaseAdmin as SupabaseClient<Database>;
     const { error: updateError } = await supabaseAdmin
@@ -103,9 +242,10 @@ async function processAndEnrichLead(rowId: string, rawMessage: string, ctx: { su
       .update({
         intent: extraction.triage_category,
         urgency: extraction.urgency,
-        extracted_entities: extraction.extracted_entities,
-        sync_status: finalStatus
-      })
+        extracted_entities: extraction.extracted_entities as any, // Cast JSON to bypass strict typing if needed
+        sync_status: finalStatus,
+        crm_deal_id: crmDealId 
+      } as any)
       .eq('id', rowId);
 
     if (updateError) throw updateError;
@@ -209,7 +349,7 @@ export default {
 
       // 5. The Serverless Handoff
       // Instruct the Deno isolate to stay alive and process the LLM callout in the background
-      EdgeRuntime.waitUntil(processAndEnrichLead(rowId, raw_message, ctx));
+      EdgeRuntime.waitUntil(processAndEnrichLead(rowId, raw_message, { telegram_user_id, username: username || "unknown_user" }, ctx));
 
       // Instantly close the network connection with Telegram
       return new Response(JSON.stringify({ success: true }), { status: 200 });
