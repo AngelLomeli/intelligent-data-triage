@@ -3,6 +3,12 @@ import { withSupabase } from "@supabase/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database, TablesInsert, TablesUpdate } from "./database.types.ts";
 import {
+  type TelegramMessage,
+  type TelegramWebhookPayload,
+  buildTelegramUsername,
+  hasRequiredTelegramFields,
+} from "./services/telegram.ts";
+import {
   type LeadExtraction,
   extractLeadQualification,
 } from "./services/openai.ts";
@@ -17,29 +23,6 @@ type AppConfig = {
   openAiApiKey: string;
   hubspotAccessToken: string;
   hubspotBaseUrl: string;
-};
-
-type TelegramUser = {
-  id?: number;
-  username?: string;
-  first_name?: string;
-  last_name?: string;
-};
-
-type TelegramChat = {
-  id?: number;
-};
-
-type TelegramMessage = {
-  message_id?: number;
-  text?: string;
-  from?: TelegramUser;
-  chat?: TelegramChat;
-};
-
-type TelegramWebhookPayload = {
-  message?: TelegramMessage;
-  edited_message?: TelegramMessage;
 };
 
 type LeadMeta = {
@@ -94,32 +77,20 @@ function getTelegramMessage(payload: TelegramWebhookPayload): TelegramMessage | 
   return message;
 }
 
-function hasRequiredTelegramFields(
-  message: TelegramMessage,
-): message is TelegramMessage & {
-  message_id: number;
-  text: string;
-  from: { id: number; username?: string; first_name?: string; last_name?: string };
-  chat: { id: number };
-} {
-  return typeof message.message_id === "number" &&
-    typeof message.text === "string" &&
-    typeof message.from?.id === "number" &&
-    typeof message.chat?.id === "number";
-}
+async function withTimeout<T>(promise: PromiseLike<T>, timeoutMs: number): Promise<T> {
+  let timerId: number | NodeJS.Timeout | undefined;
 
-function buildTelegramUsername(message: TelegramMessage): string {
-  const nativeName = [message.from?.first_name, message.from?.last_name]
-    .filter((value): value is string => Boolean(value))
-    .join(" ");
-
-  return message.from?.username ?? (nativeName || "unknown_user");
-}
-
-function createTimeoutGuard(timeoutMs: number): Promise<never> {
-  return new Promise((_, reject) => {
-    setTimeout(() => reject(new Error(DB_TIMEOUT_ERROR)), timeoutMs);
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timerId = setTimeout(() => reject(new Error(DB_TIMEOUT_ERROR)), timeoutMs);
   });
+
+  try {
+    return await Promise.race([Promise.resolve(promise), timeoutPromise]);
+  } finally {
+    if (timerId !== undefined) {
+      clearTimeout(timerId);
+    }
+  }
 }
 
 async function processAndEnrichLead(
@@ -263,10 +234,7 @@ export default {
         .select("id")
         .single();
 
-      const { data, error } = await Promise.race([
-        insertOperation,
-        createTimeoutGuard(DB_TIMEOUT_MS),
-      ]) as InsertLeadIdResult;
+      const { data, error } = await withTimeout(insertOperation, DB_TIMEOUT_MS) as InsertLeadIdResult;
 
       if (error) {
         const errorInstance = error instanceof Error
