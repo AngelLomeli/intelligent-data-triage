@@ -6,6 +6,7 @@ import {
   type TelegramMessage,
   type TelegramWebhookPayload,
   buildTelegramUsername,
+  evaluateLeadSyncState,
   hasRequiredTelegramFields,
 } from "./services/telegram.ts";
 import {
@@ -13,9 +14,9 @@ import {
   extractLeadQualification,
 } from "./services/openai.ts";
 import { syncLeadToHubSpot } from "./services/hubspot.ts";
+import { DB_TIMEOUT_ERROR, withTimeout } from "./services/utils.ts";
 
 const DB_TIMEOUT_MS = 4000;
-const DB_TIMEOUT_ERROR = "DB_TIMEOUT";
 
 type AppConfig = {
   environment: string;
@@ -77,22 +78,6 @@ function getTelegramMessage(payload: TelegramWebhookPayload): TelegramMessage | 
   return message;
 }
 
-async function withTimeout<T>(promise: PromiseLike<T>, timeoutMs: number): Promise<T> {
-  let timerId: number | NodeJS.Timeout | undefined;
-
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    timerId = setTimeout(() => reject(new Error(DB_TIMEOUT_ERROR)), timeoutMs);
-  });
-
-  try {
-    return await Promise.race([Promise.resolve(promise), timeoutPromise]);
-  } finally {
-    if (timerId !== undefined) {
-      clearTimeout(timerId);
-    }
-  }
-}
-
 async function processAndEnrichLead(
   rowId: string,
   rawMessage: string,
@@ -109,13 +94,10 @@ async function processAndEnrichLead(
       rawMessage,
     });
 
-    let syncStatus: "pending" | "synced" | "failed" | "ignored" = "ignored";
+    const syncStatus = evaluateLeadSyncState(extraction);
     let crmDealId: string | null = null;
 
-    if (
-      extraction.triage_category !== "spam_or_noise" &&
-      extraction.confidence_score >= 0.5
-    ) {
+    if (syncStatus === "synced") {
       const syncResult = await syncLeadToHubSpot({
         accessToken: config.hubspotAccessToken,
         baseUrl: config.hubspotBaseUrl,
@@ -125,7 +107,6 @@ async function processAndEnrichLead(
       });
 
       crmDealId = syncResult.crmDealId;
-      syncStatus = "synced";
     }
 
     const updatePayload: TablesUpdate<"telegram_leads"> = {
