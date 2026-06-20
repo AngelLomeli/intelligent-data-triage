@@ -1,5 +1,5 @@
 {
   "tasks": {
-    "test:telegram": "deno test --config supabase/functions/telegram-triage/deno.json --allow-env --allow-net supabase/functions/tests/telegram-triage.test.ts"
+    "test:telegram": "deno test --config supabase/functions/deno.json --allow-env --allow-net supabase/functions/tests/telegram-triage.test.ts"
   }
 }

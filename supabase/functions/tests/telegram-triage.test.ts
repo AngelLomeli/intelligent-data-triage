@@ -1,11 +1,10 @@
-import { assertEquals, assertRejects } from "jsr:@std/assert@^1";
-import AppRouter from "../telegram-triage/index.ts";
-import { DB_TIMEOUT_ERROR, withTimeout } from "../telegram-triage/services/utils.ts";
+import { assertEquals, assertRejects } from "@std/assert";
+import AppRouter from "../telegram-ingest/index.ts";
+import { DB_TIMEOUT_ERROR, withTimeout } from "$shared/utils.ts"
 import {
   buildTelegramUsername,
-  evaluateLeadSyncState,
   type TelegramMessage,
-} from "../telegram-triage/services/telegram.ts";
+} from "../telegram-ingest/services/telegram.ts";
 import {
   extractLeadQualification,
   type LeadExtraction,

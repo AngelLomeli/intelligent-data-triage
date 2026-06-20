@@ -1,40 +1,22 @@
 import "@supabase/functions-js/edge-runtime.d.ts";
 import { withSupabase } from "@supabase/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { Database, TablesInsert, TablesUpdate } from "./database.types.ts";
+import type { Database, TablesInsert } from "$shared/database.types.ts"
 import {
   type TelegramMessage,
   type TelegramWebhookPayload,
   buildTelegramUsername,
-  evaluateLeadSyncState,
   hasRequiredTelegramFields,
 } from "./services/telegram.ts";
-import {
-  type LeadExtraction,
-  extractLeadQualification,
-} from "./services/openai.ts";
-import { syncLeadToHubSpot } from "./services/hubspot.ts";
-import { DB_TIMEOUT_ERROR, withTimeout } from "./services/utils.ts";
+import { DB_TIMEOUT_ERROR, withTimeout } from "$shared/utils.ts";
 
 const DB_TIMEOUT_MS = 4000;
 
 type AppConfig = {
   environment: string;
   telegramWebhookSecret: string;
-  openAiApiKey: string;
-  hubspotAccessToken: string;
-  hubspotBaseUrl: string;
 };
 
-type LeadMeta = {
-  telegramUserId: number;
-  username: string;
-};
-
-type WorkerContext = {
-  supabaseAdmin: SupabaseClient<Database>;
-  config: AppConfig;
-};
 
 type InsertLeadIdResult = {
   data: { id: string } | null;
@@ -44,15 +26,10 @@ type InsertLeadIdResult = {
 function getConfig(): AppConfig {
   const environment = Deno.env.get("ENVIRONMENT") ?? "development";
   const telegramWebhookSecret = Deno.env.get("TELEGRAM_WEBHOOK_SECRET") ?? "";
-  const openAiApiKey = Deno.env.get("OPENAI_API_KEY") ?? "";
-  const hubspotAccessToken = Deno.env.get("HUBSPOT_ACCESS_TOKEN") ?? "";
 
   return {
     environment,
     telegramWebhookSecret,
-    openAiApiKey,
-    hubspotAccessToken,
-    hubspotBaseUrl: "https://api.hubapi.com/crm/objects/2026-03",
   };
 }
 
@@ -78,80 +55,10 @@ function getTelegramMessage(payload: TelegramWebhookPayload): TelegramMessage | 
   return message;
 }
 
-async function processAndEnrichLead(
-  rowId: string,
-  rawMessage: string,
-  meta: LeadMeta,
-  workerContext: WorkerContext,
-): Promise<void> {
-  const { supabaseAdmin, config } = workerContext;
-
-  try {
-    console.log(`[Info] [TelegramTriage_Worker] Starting enrichment for row ${rowId}.`);
-
-    const extraction: LeadExtraction = await extractLeadQualification({
-      apiKey: config.openAiApiKey,
-      rawMessage,
-    });
-
-    const syncStatus = evaluateLeadSyncState(extraction);
-    let crmDealId: string | null = null;
-
-    if (syncStatus === "synced") {
-      const syncResult = await syncLeadToHubSpot({
-        accessToken: config.hubspotAccessToken,
-        baseUrl: config.hubspotBaseUrl,
-        telegramUserId: meta.telegramUserId,
-        username: meta.username,
-        extraction,
-      });
-
-      crmDealId = syncResult.crmDealId;
-    }
-
-    const updatePayload: TablesUpdate<"telegram_leads"> = {
-      intent: extraction.triage_category,
-      urgency: extraction.urgency,
-      extracted_entities:
-        extraction.extracted_entities as TablesUpdate<"telegram_leads">["extracted_entities"],
-      sync_status: syncStatus,
-      crm_deal_id: crmDealId,
-      sync_error_log: null,
-    };
-
-    const { error: updateError } = await supabaseAdmin
-      .from("telegram_leads")
-      .update(updatePayload)
-      .eq("id", rowId);
-
-    if (updateError) {
-      throw updateError;
-    }
-
-    console.log(
-      `[Info] [TelegramTriage_Worker] Completed enrichment for row ${rowId} with status ${syncStatus}.`,
-    );
-  } catch (err: unknown) {
-    const errorInstance = err instanceof Error
-      ? err
-      : new Error("Unknown background worker error");
-
-    console.error(
-      `[Error] [TelegramTriage_Worker] ${errorInstance.message} | ${errorInstance.stack ?? "no_stack"}`,
-    );
-
-    await supabaseAdmin
-      .from("telegram_leads")
-      .update({
-        sync_status: "failed",
-        sync_error_log: errorInstance.message,
-      })
-      .eq("id", rowId);
-  }
-}
-
 export default {
-  fetch: withSupabase({ auth: "none" }, async (req, ctx) => {
+  fetch: withSupabase({ auth: "none" }, async (req: Request, ctx) => {
+    console.info("", "Telegram webhook request received.")
+    
     const config = getConfig();
 
     const incomingToken = getIncomingWebhookToken(req, config.environment);
@@ -198,6 +105,8 @@ export default {
     const username = buildTelegramUsername(message);
 
     try {
+      console.info(`[Info] Inserting record into DB for user ${username}`);
+
       const supabaseAdmin: SupabaseClient<Database> = ctx.supabaseAdmin;
 
       const insertPayload: TablesInsert<"telegram_leads"> = {
@@ -239,19 +148,7 @@ export default {
       }
 
       const rowId = data.id;
-
-      console.log(
-        `[Info] [TelegramTriage_Database] Lead persisted for ${username}. Row ID: ${rowId}.`,
-      );
-
-      EdgeRuntime.waitUntil(
-        processAndEnrichLead(
-          rowId,
-          raw_message,
-          { telegramUserId: telegram_user_id, username },
-          { supabaseAdmin, config },
-        ),
-      );
+      console.log(`[Info] [TelegramTriage_Database] Lead persisted for ${username}. Row ID: ${rowId}.`);
 
       return new Response(JSON.stringify({ success: true }), { status: 200 });
     } catch (err: unknown) {

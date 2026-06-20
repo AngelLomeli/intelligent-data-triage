@@ -1,5 +1,3 @@
-import { type LeadExtraction } from "./openai.ts";
-
 export interface TelegramChat {
   id?: number;
 };
@@ -55,17 +53,4 @@ export function hasRequiredTelegramFields(
     typeof message.text === "string" &&
     typeof message.from?.id === "number" &&
     typeof message.chat?.id === "number";
-}
-
-export type LeadSyncState = "synced" | "ignored";
-
-export function evaluateLeadSyncState(extraction: LeadExtraction): LeadSyncState {
-  if (
-    extraction.triage_category === "spam_or_noise" ||
-    extraction.confidence_score < 0.5
-  ) {
-    return "ignored";
-  }
-  
-  return "synced";
 }

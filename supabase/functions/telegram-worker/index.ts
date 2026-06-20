@@ -1,0 +1,188 @@
+import "@supabase/functions-js/edge-runtime.d.ts";
+import { withSupabase } from "@supabase/server";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Database, TablesUpdate } from "$shared/database.types.ts";
+import {
+  type LeadExtraction,
+  extractLeadQualification,
+} from "./services/openai.ts";
+import { syncLeadToHubSpot } from "./services/hubspot.ts";
+
+
+type AppConfig = {
+  environment: string;
+  telegramWebhookSecret: string;
+  openAiApiKey: string;
+  hubspotAccessToken: string;
+  hubspotBaseUrl: string;
+};
+
+type LeadMeta = {
+  telegramUserId: number;
+  username: string;
+};
+
+type WorkerContext = {
+  supabaseAdmin: SupabaseClient<Database>;
+  config: AppConfig;
+};
+
+type DatabaseWebhookPayload = {
+  type: "INSERT";
+  table: "telegram_leads";
+  record: {
+    id: string;
+    raw_message: string;
+    username: string;
+    telegram_user_id: number;
+    sync_status: string;
+  };
+};
+
+function getConfig(): AppConfig {
+  const environment = Deno.env.get("ENVIRONMENT") ?? "development";
+  const telegramWebhookSecret = Deno.env.get("TELEGRAM_WEBHOOK_SECRET") ?? "";
+  const openAiApiKey = Deno.env.get("OPENAI_API_KEY") ?? "";
+  const hubspotAccessToken = Deno.env.get("HUBSPOT_ACCESS_TOKEN") ?? "";
+
+  return {
+    environment,
+    telegramWebhookSecret,
+    openAiApiKey,
+    hubspotAccessToken,
+    hubspotBaseUrl: "https://api.hubapi.com/crm/objects/2026-03",
+  };
+}
+
+export type LeadSyncState = "synced" | "ignored"
+
+export function evaluateLeadSyncState(extraction: LeadExtraction): LeadSyncState {
+  if (
+    extraction.triage_category === "spam_or_noise" ||
+    extraction.confidence_score < 0.5
+  ) {
+    return "ignored";
+  }
+  
+  return "synced";
+}
+
+async function processAndEnrichLead(
+  rowId: string,
+  rawMessage: string,
+  meta: LeadMeta,
+  workerContext: WorkerContext,
+): Promise<void> {
+  const { supabaseAdmin, config } = workerContext;
+
+  try {
+    console.log(`[Info] [TelegramTriage_Worker] Starting enrichment for row ${rowId}.`);
+
+    const extraction: LeadExtraction = await extractLeadQualification({
+      apiKey: config.openAiApiKey,
+      rawMessage,
+    });
+
+    const syncStatus = evaluateLeadSyncState(extraction);
+    let crmDealId: string | null = null;
+
+    if (syncStatus === "synced") {
+      const syncResult = await syncLeadToHubSpot({
+        accessToken: config.hubspotAccessToken,
+        baseUrl: config.hubspotBaseUrl,
+        telegramUserId: meta.telegramUserId,
+        username: meta.username,
+        extraction,
+      });
+
+      crmDealId = syncResult.crmDealId;
+    }
+
+    const updatePayload: TablesUpdate<"telegram_leads"> = {
+      intent: extraction.triage_category,
+      urgency: extraction.urgency,
+      extracted_entities:
+        extraction.extracted_entities as TablesUpdate<"telegram_leads">["extracted_entities"],
+      sync_status: syncStatus,
+      crm_deal_id: crmDealId,
+      sync_error_log: null,
+    };
+
+    const { error: updateError } = await supabaseAdmin
+      .from("telegram_leads")
+      .update(updatePayload)
+      .eq("id", rowId);
+
+    if (updateError) {
+      throw updateError;
+    }
+
+    console.log(
+      `[Info] [TelegramTriage_Worker] Completed enrichment for row ${rowId} with status ${syncStatus}.`,
+    );
+  } catch (err: unknown) {
+    const errorInstance = err instanceof Error
+      ? err
+      : new Error("Unknown background worker error");
+
+    console.error(
+      `[Error] [TelegramTriage_Worker] ${errorInstance.message} | ${errorInstance.stack ?? "no_stack"}`,
+    );
+
+    await supabaseAdmin
+      .from("telegram_leads")
+      .update({
+        sync_status: "failed",
+        sync_error_log: errorInstance.message,
+      })
+      .eq("id", rowId);
+  }
+}
+
+export default {
+  // Changing auth to 'secret' forces native Supabase API key validation
+  fetch: withSupabase({ auth: "secret" }, async (req, ctx) => {
+    // If execution reaches this block, the request is ALREADY verified.
+    // ctx.supabaseAdmin is pre-authenticated and ready to bypass RLS.
+    
+    let payload: DatabaseWebhookPayload;
+
+    try {
+      payload = await req.json();
+    } catch (_err: unknown) {
+      console.error(`[Error] [Worker_Request] Failed to parse database webhook payload.`);
+      return new Response(JSON.stringify({ error: "Malformed payload" }), { status: 400 });
+    }
+
+    // Process only database INSERT events that are pending sync
+    if (payload.type !== "INSERT" || payload.record.sync_status !== "pending") {
+      return new Response(JSON.stringify({ message: "Ignored" }), { status: 200 });
+    }
+
+    const rowId = payload.record.id;
+    const raw_message = payload.record.raw_message;
+    const username = payload.record.username;
+    const telegram_user_id = payload.record.telegram_user_id;
+
+    try {
+      const supabaseAdmin: SupabaseClient<Database> = ctx.supabaseAdmin;
+
+      EdgeRuntime.waitUntil(
+        processAndEnrichLead(
+          rowId,
+          raw_message,
+          { telegramUserId: telegram_user_id, username },
+          { supabaseAdmin, config: getConfig() },
+        ),
+      );
+
+      return new Response(JSON.stringify({ success: true }), { status: 200 });
+    } catch (_err: unknown) {
+      console.error(`[Error] [Worker_Execution] Failed to initialize background task.`);
+      return new Response(
+        JSON.stringify({ success: false, error: "Internal initialization error" }),
+        { status: 500 },
+      );
+    }
+  }),
+};
