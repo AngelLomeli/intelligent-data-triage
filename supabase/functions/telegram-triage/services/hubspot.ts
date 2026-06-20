@@ -24,6 +24,7 @@ type ContactProperties = {
   firstname: string;
   lastname: string;
   telegram_user_id: string;
+  company?: string;
 };
 
 type DealProperties = {
@@ -116,6 +117,10 @@ export async function syncLeadToHubSpot(
         telegram_user_id: telegramUserIdString,
       };
 
+      if (extraction.extracted_entities.company_name) {
+        contactProperties.company = extraction.extracted_entities.company_name;
+      }
+
       const createContactResponse = await fetch(`${baseUrl}/contacts`, {
         method: "POST",
         headers,
@@ -134,15 +139,81 @@ export async function syncLeadToHubSpot(
       console.log(`[Info] [HubSpot_Service] Contact created successfully: ${contactId}.`);
     }
 
+    let companyId: string | null = null;
+    const extractedCompany = extraction.extracted_entities.company_name;
+
+    if (extractedCompany) {
+      try {
+        // 1. Check if the company already exists
+        const searchCompanyPayload = {
+          filterGroups: [{
+            filters: [{
+              propertyName: "name",
+              operator: "EQ",
+              value: extractedCompany,
+            }],
+          }],
+        };
+
+        const searchCompanyResponse = await fetch(`${baseUrl}/companies/search`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(searchCompanyPayload),
+        });
+
+        const searchCompanyData = await parseJsonResponse<HubSpotSearchResponse>(searchCompanyResponse);
+
+        if (searchCompanyResponse.ok && searchCompanyData.results && searchCompanyData.results.length > 0) {
+          companyId = searchCompanyData.results[0].id;
+          console.log(`[Info] [HubSpot_Service] Existing company found: ${companyId}.`);
+        } else {
+          // 2. Create the company if it was not found
+          const createCompanyResponse = await fetch(`${baseUrl}/companies`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ properties: { name: extractedCompany } }),
+          });
+
+          if (createCompanyResponse.ok) {
+            const companyData = await parseJsonResponse<HubSpotCreateResponse>(createCompanyResponse);
+            companyId = companyData.id;
+            console.log(`[Info] [HubSpot_Service] Company created successfully: ${companyId}.`);
+          } else {
+            console.warn(`[Warn] [HubSpot_Service] API rejected company creation. Status: ${createCompanyResponse.status}`);
+          }
+        }
+      } catch (_: unknown) {
+        console.warn(`[Warn] [HubSpot_Service] Failed to process company lookup or creation.`);
+      }
+    }
+
     let crmDealId: string | null = null;
 
     if (extraction.triage_category === "sales_lead") {
+      // 1. Format the technical tags safely
+      const tags = extraction.extracted_entities.technical_tags.length > 0 
+        ? extraction.extracted_entities.technical_tags.join(", ") 
+        : "None specified";
+
+      // 2. Build a comprehensive CRM note
+      const enrichedDescription = `
+Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
+Timeline: ${extraction.extracted_entities.estimated_timeline ?? "Not specified"}
+Urgency: ${extraction.urgency}
+Tech Stack: ${tags}
+      `.trim();
+
+      // 3. Intelligently name the Deal
+      const dealName = extraction.extracted_entities.company_name
+        ? `Inbound Lead: ${extraction.extracted_entities.company_name}`
+        : `Inbound Telegram Lead: ${username}`;
+
       const dealPayload: DealPayload = {
         properties: {
-          dealname: `Inbound Telegram Lead: ${username}`,
+          dealname: dealName,
           pipeline: "default",
           dealstage: "appointmentscheduled",
-          description: extraction.lead_pain_point ?? "No pain point extracted.",
+          description: enrichedDescription,
         },
         associations: [{
           to: { id: contactId },

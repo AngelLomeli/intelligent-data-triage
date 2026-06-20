@@ -4,7 +4,7 @@ export async function withTimeout<T>(
   promise: PromiseLike<T>,
   timeoutMs: number,
 ): Promise<T> {
-  let timerId: number | undefined;
+  let timerId: number | NodeJS.Timeout | undefined;
 
   const timeoutPromise = new Promise<never>((_, reject) => {
     timerId = setTimeout(() => reject(new Error(DB_TIMEOUT_ERROR)), timeoutMs);

@@ -1,7 +1,5 @@
-import { assertEquals, assertRejects } from "@std/assert";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import { assertEquals, assertRejects } from "jsr:@std/assert@^1";
 import AppRouter from "../telegram-triage/index.ts";
-import type { Database } from "../telegram-triage/database.types.ts";
 import { DB_TIMEOUT_ERROR, withTimeout } from "../telegram-triage/services/utils.ts";
 import {
   buildTelegramUsername,
@@ -13,6 +11,19 @@ import {
   type LeadExtraction,
 } from "../telegram-triage/services/openai.ts";
 import { syncLeadToHubSpot } from "../telegram-triage/services/hubspot.ts";
+
+// Mocked to test Deno locally
+declare global {
+  const EdgeRuntime: {
+    waitUntil: (promise: Promise<unknown>) => void;
+  };
+}
+
+if (typeof (globalThis as any).EdgeRuntime === "undefined") {
+  (globalThis as any).EdgeRuntime = {
+    waitUntil: (promise: Promise<unknown>) => Promise.resolve(promise),
+  };
+}
 
 Deno.test("Identity Fallback - Full Data", (): void => {
   const message: TelegramMessage = {
@@ -241,6 +252,7 @@ Deno.test("HubSpot Service - Successful Lead Sync", async (): Promise<void> => {
     assertEquals(fetchCalls, [
       "https://api.hubapi.com/crm/v3/objects/contacts/search",
       "https://api.hubapi.com/crm/v3/objects/contacts",
+      "https://api.hubapi.com/crm/v3/objects/companies/search",
       "https://api.hubapi.com/crm/v3/objects/deals",
     ]);
   } finally {
@@ -269,34 +281,56 @@ Deno.test("Utility - withTimeout handles resolution and rejection", async (): Pr
 });
 
 Deno.test("Router - Rejects Unauthorized Webhook", async (): Promise<void> => {
-  // 1. Capture the ambient state
+  // Capture ambient state snapshots
   const originalSecret = Deno.env.get("TELEGRAM_WEBHOOK_SECRET");
+  const originalUrl = Deno.env.get("SUPABASE_URL");
+  const originalServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  const originalPublishable = Deno.env.get("SUPABASE_PUBLISHABLE_KEY");
+  const originalSecretKey = Deno.env.get("SUPABASE_SECRET_KEY");
   
-  // 2. Enforce a predictable, explicit mock state for this test run
+  // Set explicit test values
   Deno.env.set("TELEGRAM_WEBHOOK_SECRET", "expected-test-secret");
+  Deno.env.set("SUPABASE_URL", "https://mock-project.supabase.co");
+  Deno.env.set("SUPABASE_SERVICE_ROLE_KEY", "mock-service-role-key");
+  Deno.env.set("SUPABASE_PUBLISHABLE_KEY", "mock-publishable-key");
+  Deno.env.set("SUPABASE_SECRET_KEY", "mock-secret-key");
+  
 
   const request = new Request("http://localhost/telegram-triage", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      // Purposely passing a mismatching or missing token
       "x-telegram-bot-api-secret-token": "wrong-secret",
     },
-    body: JSON.stringify({ message: { text: "Hello" } }), // Minimal valid structure
+    body: JSON.stringify({ message: { text: "Hello" } }),
   });
 
   try {
-    const response = await AppRouter.fetch(request, {
-      supabaseAdmin: {} as SupabaseClient<Database>,
-    });
+    // Invoke the router with ONLY the request parameter
+    const response = await AppRouter.fetch(request);
+
+    // Debug helper: If it's not a 403, print the internal framework error text
+    if (response.status !== 403) {
+      console.error("Unexpected response payload:", await response.text());
+    }
 
     assertEquals(response.status, 403);
   } finally {
-    // 3. CRITICAL: Restore or clear the environment so it cannot bleed
-    if (originalSecret) {
-      Deno.env.set("TELEGRAM_WEBHOOK_SECRET", originalSecret);
-    } else {
-      Deno.env.delete("TELEGRAM_WEBHOOK_SECRET");
-    }
+
+    if (originalSecret) Deno.env.set("TELEGRAM_WEBHOOK_SECRET", originalSecret);
+    else Deno.env.delete("TELEGRAM_WEBHOOK_SECRET");
+
+    if (originalUrl) Deno.env.set("SUPABASE_URL", originalUrl);
+    else Deno.env.delete("SUPABASE_URL");
+
+    if (originalPublishable) Deno.env.set("SUPABASE_PUBLISHABLE_KEY", originalPublishable);
+    else Deno.env.delete("SUPABASE_PUBLISHABLE_KEY");
+
+    if (originalSecretKey) Deno.env.set("SUPABASE_SECRET_KEY", originalSecretKey);
+    else Deno.env.delete("SUPABASE_SECRET_KEY");
+
+    if (originalServiceKey) Deno.env.set("SUPABASE_SERVICE_ROLE_KEY", originalServiceKey);
+    else Deno.env.delete("SUPABASE_SERVICE_ROLE_KEY");
+
   }
 });
