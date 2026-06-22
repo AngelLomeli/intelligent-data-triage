@@ -6,6 +6,7 @@ type SyncLeadToHubSpotArgs = {
   telegramUserId: number;
   username: string;
   extraction: LeadExtraction;
+  hubspotDefaultOwnerId: string;
 };
 
 type HubSpotSearchResponse = {
@@ -33,6 +34,8 @@ type DealProperties = {
   dealstage: string;
   description: string;
   amount?: string;
+  closedate?: string;
+  hubspot_owner_id: string;
 };
 
 type DealPayload = {
@@ -50,10 +53,29 @@ async function parseJsonResponse<T>(response: Response): Promise<T> {
   return await response.json() as T;
 }
 
+
+function computeCloseDate(
+  urgency: LeadExtraction["urgency"],
+  projectType: LeadExtraction["extracted_entities"]["project_type"]
+): string {
+  const closeDate = new Date();
+  
+  // Enterprise architectures require longer sales/procurement cycles
+  if (projectType === "legacy_modernization" || projectType === "cloud_architecture") {
+    const daysToAdd = urgency === "high" ? 30 : 60;
+    closeDate.setDate(closeDate.getDate() + daysToAdd);
+  } else {
+    // Productized engagements or general inquiries move faster
+    const daysToAdd = urgency === "high" ? 7 : 14;
+    closeDate.setDate(closeDate.getDate() + daysToAdd);
+  }
+  return closeDate.toISOString();
+}
+
 export async function syncLeadToHubSpot(
   args: SyncLeadToHubSpotArgs,
 ): Promise<SyncLeadToHubSpotResult> {
-  const { accessToken, baseUrl, telegramUserId, username, extraction } = args;
+  const { accessToken, baseUrl, telegramUserId, username, extraction, hubspotDefaultOwnerId } = args;
 
   try {
     console.log(`[Info] [HubSpot_Service] Starting CRM sync for Telegram user ${telegramUserId}.`);
@@ -208,25 +230,45 @@ Tech Stack: ${tags}
         ? `Inbound Lead: ${extraction.extracted_entities.company_name}`
         : `Inbound Telegram Lead: ${username}`;
 
+      // 4. Compute pipeline velocity metrics
+      const computedCloseDate = computeCloseDate(
+        extraction.urgency, 
+        extraction.extracted_entities.project_type
+      );
+      const dealAmount = extraction.extracted_entities.estimated_budget?.toString() || "1500";
+
+      // 5. Build Associations Dynamically
+      const dealAssociations: DealPayload["associations"] = [{
+        to: { id: contactId },
+        types: [{
+          associationCategory: "HUBSPOT_DEFINED",
+          associationTypeId: 3, // Contact to Deal
+        }],
+      }];
+
+      if (companyId) {
+        dealAssociations.push({
+          to: { id: companyId },
+          types: [{
+            associationCategory: "HUBSPOT_DEFINED",
+            associationTypeId: 5, // Company to Deal
+          }],
+        });
+      }
+
+      // 6. The Merged Deal Payload
       const dealPayload: DealPayload = {
         properties: {
           dealname: dealName,
           pipeline: "default",
           dealstage: "appointmentscheduled",
           description: enrichedDescription,
+          amount: dealAmount,            
+          closedate: computedCloseDate,  
+          hubspot_owner_id: hubspotDefaultOwnerId,
         },
-        associations: [{
-          to: { id: contactId },
-          types: [{
-            associationCategory: "HUBSPOT_DEFINED",
-            associationTypeId: 3,
-          }],
-        }],
+        associations: dealAssociations,
       };
-
-      if (extraction.extracted_entities.estimated_budget !== null) {
-        dealPayload.properties.amount = extraction.extracted_entities.estimated_budget.toString();
-      }
 
       const createDealResponse = await fetch(`${baseUrl}/deals`, {
         method: "POST",
@@ -234,12 +276,14 @@ Tech Stack: ${tags}
         body: JSON.stringify(dealPayload),
       });
 
-      const createDealData = await parseJsonResponse<HubSpotCreateResponse>(createDealResponse);
-
       if (!createDealResponse.ok) {
+        // Read the actual error payload from HubSpot
+        const errorText = await createDealResponse.text();
+        console.error(`[Error] [HubSpot_Service] API Rejection: ${errorText}`);
         throw new Error("Failed to create Deal in HubSpot");
       }
 
+      const createDealData = JSON.parse(await createDealResponse.text()) as HubSpotCreateResponse;
       crmDealId = createDealData.id;
       console.log(`[Info] [HubSpot_Service] Deal created successfully: ${crmDealId}.`);
     }

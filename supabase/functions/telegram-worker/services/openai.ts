@@ -10,6 +10,7 @@ export type LeadExtraction = {
     estimated_timeline: string | null;
     company_name: string | null;
     technical_tags: string[];
+    project_type: "legacy_modernization" | "cloud_architecture" | "productized_engagement" | "other" | null;
   };
 };
 
@@ -91,12 +92,18 @@ CRITICAL INSTRUCTIONS:
                     description:
                       "Specific frameworks, cloud providers, or languages mentioned.",
                   },
+                  project_type: {
+                    type: ["string", "null"],
+                    enum: ["legacy_modernization", "cloud_architecture", "productized_engagement", "other", null],
+                    description: "Categorize the core nature of the work requested."
+                  }
                 },
                 required: [
                   "estimated_budget",
                   "estimated_timeline",
                   "company_name",
                   "technical_tags",
+                  "project_type",
                 ],
                 additionalProperties: false,
               },

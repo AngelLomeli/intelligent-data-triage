@@ -11,10 +11,11 @@ import { syncLeadToHubSpot } from "./services/hubspot.ts";
 
 type AppConfig = {
   environment: string;
-  telegramWebhookSecret: string;
+  internalWebhookSecret: string;
   openAiApiKey: string;
   hubspotAccessToken: string;
   hubspotBaseUrl: string;
+  hubspotDefaultOwnerId: string;
 };
 
 type LeadMeta = {
@@ -41,16 +42,18 @@ type DatabaseWebhookPayload = {
 
 function getConfig(): AppConfig {
   const environment = Deno.env.get("ENVIRONMENT") ?? "development";
-  const telegramWebhookSecret = Deno.env.get("TELEGRAM_WEBHOOK_SECRET") ?? "";
+  const internalWebhookSecret = Deno.env.get("INTERNAL_WEBHOOK_SECRET") ?? "local_dev_fallback_unsecured";
   const openAiApiKey = Deno.env.get("OPENAI_API_KEY") ?? "";
   const hubspotAccessToken = Deno.env.get("HUBSPOT_ACCESS_TOKEN") ?? "";
+  const hubspotDefaultOwnerId = Deno.env.get("HUBSPOT_DEFAULT_OWNER_ID") ?? "";
 
   return {
     environment,
-    telegramWebhookSecret,
+    internalWebhookSecret,
     openAiApiKey,
     hubspotAccessToken,
     hubspotBaseUrl: "https://api.hubapi.com/crm/objects/2026-03",
+    hubspotDefaultOwnerId: hubspotDefaultOwnerId
   };
 }
 
@@ -91,6 +94,7 @@ async function processAndEnrichLead(
         accessToken: config.hubspotAccessToken,
         baseUrl: config.hubspotBaseUrl,
         telegramUserId: meta.telegramUserId,
+        hubspotDefaultOwnerId: config.hubspotDefaultOwnerId,
         username: meta.username,
         extraction,
       });
@@ -141,10 +145,24 @@ async function processAndEnrichLead(
 
 export default {
   // Changing auth to 'secret' forces native Supabase API key validation
-  fetch: withSupabase({ auth: "secret" }, async (req, ctx) => {
+  // fetch: withSupabase({ auth: "secret" }, async (req, ctx) => {
     // If execution reaches this block, the request is ALREADY verified.
     // ctx.supabaseAdmin is pre-authenticated and ready to bypass RLS.
+
+fetch: withSupabase({ auth: "none" }, async (req, ctx) => {
+    const config = getConfig();
+
+    // 2. Manually validate the internal database webhook secret
+    const internalSecret = req.headers.get("x-internal-webhook-secret");
     
+    if (!internalSecret || internalSecret !== config.internalWebhookSecret) {
+      console.warn(internalSecret);
+      console.warn(config.internalWebhookSecret);
+      
+      console.warn(`[Warn] [Worker_Auth] Unauthorized database webhook rejected.`);
+      return new Response(JSON.stringify({ error: "Access Denied" }), { status: 403 });
+    }
+
     let payload: DatabaseWebhookPayload;
 
     try {
@@ -154,7 +172,7 @@ export default {
       return new Response(JSON.stringify({ error: "Malformed payload" }), { status: 400 });
     }
 
-    // Process only database INSERT events that are pending sync
+    // 3. Process only database INSERT events that are pending sync
     if (payload.type !== "INSERT" || payload.record.sync_status !== "pending") {
       return new Response(JSON.stringify({ message: "Ignored" }), { status: 200 });
     }

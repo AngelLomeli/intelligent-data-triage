@@ -1,2 +1,3 @@
 .vscode/
 .aider*
+supabase/functions/.env
