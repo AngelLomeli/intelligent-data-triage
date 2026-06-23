@@ -10,6 +10,13 @@ import {
 } from "./services/openai.ts";
 import { syncLeadToHubSpot } from "./services/hubspot.ts";
 
+const SUPABASE_URL = Deno.env.get("SUPABASE_URL");
+const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+
+// Global scope keeps connection alive for warm calls
+const supabaseAdmin = (SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY) 
+  ? createClient<Database>(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
+  : null;
 
 type AppConfig = {
   environment: string;
@@ -23,11 +30,6 @@ type AppConfig = {
 type LeadMeta = {
   telegramUserId: number;
   username: string;
-};
-
-type WorkerContext = {
-  supabaseAdmin: SupabaseClient<Database>;
-  config: AppConfig;
 };
 
 type DatabaseWebhookPayload = {
@@ -73,13 +75,12 @@ export function evaluateLeadSyncState(extraction: LeadExtraction): LeadSyncState
 }
 
 async function processAndEnrichLead(
+  supabaseAdmin: SupabaseClient<Database>,
   rowId: string,
   rawMessage: string,
   meta: LeadMeta,
-  workerContext: WorkerContext,
+  config: AppConfig,
 ): Promise<void> {
-  const { supabaseAdmin, config } = workerContext;
-
   try {
     console.log(`[Info] [TelegramTriage_Worker] Starting enrichment for row ${rowId}.`);
 
@@ -93,19 +94,15 @@ async function processAndEnrichLead(
       const syncError = error instanceof Error ? error.message : "Unknown OpenAI Error";
       console.error(`[Error] [Worker_DLQ] OpenAI extraction failed for ${meta.username}: ${syncError}`);
 
-      // Explicitly fail the row and halt execution
-      await workerContext.supabaseAdmin
+      await supabaseAdmin
         .from("telegram_leads")
-        .update({
-          sync_status: "failed",
-          sync_error_log: syncError,
-        })
+        .update({ sync_status: "failed", sync_error_log: syncError })
         .eq("id", rowId);
       return; 
     }
 
     const intentAction = evaluateLeadSyncState(extraction);
-    let finalSyncStatus: string = intentAction; // Passes through to Postgres if no intention to sync 
+    let finalSyncStatus: string = intentAction;
     let crmDealId: string | null = null;
     let syncError: string | null = null;
 
@@ -119,54 +116,36 @@ async function processAndEnrichLead(
           username: meta.username,
           extraction,
         });
-  
         crmDealId = syncResult.crmDealId;
         finalSyncStatus = "synced";
       } catch (error: unknown) {
         finalSyncStatus = "failed";
         syncError = error instanceof Error ? error.message : "Unknown HubSpot Sync Error";
-        console.error(`[Error] [Worker_DLQ] HubSpot sync failed for ${meta.username}: ${syncError}`);
+        console.error(`[Error] [Worker_DLQ] HubSpot sync failed: ${syncError}`);
       }
     }
 
-    const updatePayload: TablesUpdate<"telegram_leads"> = {
-      intent: extraction.triage_category,
-      urgency: extraction.urgency,
-      extracted_entities:
-        extraction.extracted_entities as TablesUpdate<"telegram_leads">["extracted_entities"],
-      sync_status: finalSyncStatus,
-      crm_deal_id: crmDealId,
-      sync_error_log: syncError,
-    };
-
+    // 2. The Final Update
     const { error: updateError } = await supabaseAdmin
       .from("telegram_leads")
-      .update(updatePayload)
-      .eq("id", rowId);
-
-    if (updateError) {
-      throw updateError;
-    }
-
-    console.log(
-      `[Info] [TelegramTriage_Worker] Completed enrichment for row ${rowId} with status ${finalSyncStatus}.`,
-    );
-  } catch (err: unknown) {
-    const errorInstance = err instanceof Error
-      ? err
-      : new Error("Unknown background worker error");
-
-    console.error(
-      `[Error] [TelegramTriage_Worker] ${errorInstance.message} | ${errorInstance.stack ?? "no_stack"}`,
-    );
-
-    await supabaseAdmin
-      .from("telegram_leads")
       .update({
-        sync_status: "failed",
-        sync_error_log: errorInstance.message,
+        intent: extraction.triage_category,
+        urgency: extraction.urgency,
+        extracted_entities: extraction.extracted_entities as TablesUpdate<"telegram_leads">["extracted_entities"],
+        sync_status: finalSyncStatus,
+        crm_deal_id: crmDealId,
+        sync_error_log: syncError,
       })
       .eq("id", rowId);
+
+    // 3. Disarmed Error Trap: Throw to outer block, but DO NOT retry the DB
+    if (updateError) throw updateError;
+
+    console.log(`[Info] [TelegramTriage_Worker] Completed row ${rowId} with status ${finalSyncStatus}.`);
+  } catch (err: unknown) {
+    const errorInstance = err instanceof Error ? err : new Error("Unknown background worker error");
+    console.error(`[Error] [TelegramTriage_Worker] Critical Failure: ${errorInstance.message}`);
+    // Removed the secondary DB update attempt here. If it reached this point from an updateError, the DB is unreachable.
   }
 }
 
@@ -201,21 +180,24 @@ export default {
       return new Response(JSON.stringify({ error: "Internal Server Error" }), { status: 500 });
     }
 
-    const supabaseAdmin = createClient<Database>(supabaseUrl, supabaseServiceRoleKey);
-
     const rowId = payload.record.id;
     const raw_message = payload.record.raw_message;
     const username = payload.record.username;
     const telegram_user_id = payload.record.telegram_user_id;
 
+    if (!supabaseAdmin) {
+      console.error(`[Error] [Worker_Config] Missing Supabase environment variables.`);
+      return new Response(JSON.stringify({ error: "Internal Server Error" }), { status: 500 });
+    }
+
     try {
-      // 4. Hand over to background thread
       EdgeRuntime.waitUntil(
         processAndEnrichLead(
+          supabaseAdmin,
           rowId,
           raw_message,
           { telegramUserId: telegram_user_id, username },
-          { supabaseAdmin, config },
+          config,
         ),
       );
 
