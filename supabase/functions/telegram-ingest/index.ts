@@ -1,6 +1,5 @@
 import "@supabase/functions-js/edge-runtime.d.ts";
-import { withSupabase } from "@supabase/server";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import { createClient } from "@supabase/supabase-js";
 import type { Database, TablesInsert } from "$shared/database.types.ts"
 import {
   type TelegramMessage,
@@ -12,11 +11,18 @@ import { DB_TIMEOUT_ERROR, withTimeout } from "$shared/utils.ts";
 
 const DB_TIMEOUT_MS = 4000;
 
+const SUPABASE_URL = Deno.env.get("SUPABASE_URL");
+const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+
+// Global scope keeps connection alive for warm calls
+const supabaseAdmin = (SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY) 
+  ? createClient<Database>(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
+  : null;
+
 type AppConfig = {
   environment: string;
   telegramWebhookSecret: string;
 };
-
 
 type InsertLeadIdResult = {
   data: { id: string } | null;
@@ -47,8 +53,10 @@ function getIncomingWebhookToken(req: Request, environment: string): string | nu
 }
 
 function getTelegramMessage(payload: TelegramWebhookPayload): TelegramMessage | null {
-  const message = payload.message ?? payload.edited_message;
+  const message = payload.message; 
+  
   if (!message?.text) {
+    // Edited messages come in with null message, val in payload.edited_message - ignore edits for now
     return null;
   }
 
@@ -56,11 +64,10 @@ function getTelegramMessage(payload: TelegramWebhookPayload): TelegramMessage | 
 }
 
 export default {
-  fetch: withSupabase({ auth: "none" }, async (req: Request, ctx) => {
-    console.info("", "Telegram webhook request received.")
+  async fetch(req: Request) {
+    console.info("", "Telegram webhook request received.");
     
     const config = getConfig();
-
     const incomingToken = getIncomingWebhookToken(req, config.environment);
 
     if (!incomingToken || incomingToken !== config.telegramWebhookSecret) {
@@ -73,28 +80,19 @@ export default {
     try {
       payload = await req.json() as TelegramWebhookPayload;
     } catch (err: unknown) {
-      const errorInstance = err instanceof Error
-        ? err
-        : new Error("Unknown payload parse error");
-
-      console.error(
-        `[Error] [TelegramTriage_Request] ${errorInstance.message} | ${errorInstance.stack ?? "no_stack"}`,
-      );
-
+      const errorInstance = err instanceof Error ? err : new Error("Unknown payload parse error");
+      console.error(`[Error] [TelegramTriage_Request] ${errorInstance.message}`);
       return new Response(JSON.stringify({ error: "Malformed payload" }), { status: 400 });
     }
 
     const message = getTelegramMessage(payload);
 
     if (!message) {
-      return new Response(
-        JSON.stringify({ success: true, note: "Ignored non-text event" }),
-        { status: 200 },
-      );
+      return new Response(JSON.stringify({ success: true, note: "Ignored non-text or edited event" }), { status: 200 });
     }
 
     if (!hasRequiredTelegramFields(message)) {
-      console.error(`[Error] [TelegramTriage_Request] Missing required Telegram message fields | no_stack`);
+      console.error(`[Error] [TelegramTriage_Request] Missing required Telegram message fields.`);
       return new Response(JSON.stringify({ error: "Malformed payload" }), { status: 400 });
     }
 
@@ -105,9 +103,13 @@ export default {
     const username = buildTelegramUsername(message);
 
     try {
-      console.info(`[Info] Inserting record into DB for user ${username}`);
+      if (!supabaseAdmin) {
+        console.error(`[Error] [TelegramTriage_Config] Missing Supabase environment variables.`);
+        // 3. Data Loss Fix: Return 500 so Telegram retries
+        return new Response(JSON.stringify({ error: "Internal Server Error" }), { status: 500 });
+      }
 
-      const supabaseAdmin: SupabaseClient<Database> = ctx.supabaseAdmin;
+      console.info(`[Info] Inserting record into DB for user ${username}`);
 
       const insertPayload: TablesInsert<"telegram_leads"> = {
         telegram_user_id,
@@ -127,49 +129,29 @@ export default {
       const { data, error } = await withTimeout(insertOperation, DB_TIMEOUT_MS) as InsertLeadIdResult;
 
       if (error) {
-        const errorInstance = error instanceof Error
-          ? error
-          : new Error("Unknown database insert error");
-
-        console.error(
-          `[Error] [TelegramTriage_Database] ${errorInstance.message} | ${errorInstance.stack ?? "no_stack"}`,
-        );
-
-        return new Response(JSON.stringify({ success: false, error: "Write failed" }), {
-          status: 200,
-        });
+        const errorInstance = error instanceof Error ? error : new Error("Unknown database insert error");
+        console.error(`[Error] [TelegramTriage_Database] ${errorInstance.message}`);
+        return new Response(JSON.stringify({ success: false, error: "Write failed" }), { status: 503 });
       }
 
       if (!data?.id) {
-        console.error(`[Error] [TelegramTriage_Database] Insert completed without row id | no_stack`);
-        return new Response(JSON.stringify({ success: false, error: "Write failed" }), {
-          status: 200,
-        });
+        console.error(`[Error] [TelegramTriage_Database] Insert completed without row id.`);
+        return new Response(JSON.stringify({ success: false, error: "Write failed" }), { status: 500 });
       }
 
-      const rowId = data.id;
-      console.log(`[Info] [TelegramTriage_Database] Lead persisted for ${username}. Row ID: ${rowId}.`);
-
+      console.log(`[Info] [TelegramTriage_Database] Lead persisted for ${username}. Row ID: ${data.id}.`);
       return new Response(JSON.stringify({ success: true }), { status: 200 });
+
     } catch (err: unknown) {
-      const errorInstance = err instanceof Error
-        ? err
-        : new Error("Unknown persistence failure");
+      const errorInstance = err instanceof Error ? err : new Error("Unknown persistence failure");
 
       if (errorInstance.message === DB_TIMEOUT_ERROR) {
-        console.error(
-          `[Error] [TelegramTriage_Database] Database operation timed out to protect webhook lifecycle. | ${errorInstance.stack ?? "no_stack"}`,
-        );
+        console.error(`[Error] [TelegramTriage_Database] Database operation timed out to protect webhook lifecycle.`);
       } else {
-        console.error(
-          `[Error] [TelegramTriage_Database] ${errorInstance.message} | ${errorInstance.stack ?? "no_stack"}`,
-        );
+        console.error(`[Error] [TelegramTriage_Database] ${errorInstance.message}`);
       }
 
-      return new Response(
-        JSON.stringify({ success: false, error: "Internal processing error" }),
-        { status: 200 },
-      );
+      return new Response(JSON.stringify({ success: false, error: "Internal processing error" }), { status: 503 });
     }
-  }),
+  }
 };

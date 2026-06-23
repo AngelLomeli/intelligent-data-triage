@@ -1,6 +1,8 @@
 import "@supabase/functions-js/edge-runtime.d.ts";
-import { withSupabase } from "@supabase/server";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import {
+  createClient,
+  type SupabaseClient
+} from "@supabase/supabase-js";
 import type { Database, TablesUpdate } from "$shared/database.types.ts";
 import {
   type LeadExtraction,
@@ -81,25 +83,50 @@ async function processAndEnrichLead(
   try {
     console.log(`[Info] [TelegramTriage_Worker] Starting enrichment for row ${rowId}.`);
 
-    const extraction: LeadExtraction = await extractLeadQualification({
-      apiKey: config.openAiApiKey,
-      rawMessage,
-    });
-
-    const syncStatus = evaluateLeadSyncState(extraction);
-    let crmDealId: string | null = null;
-
-    if (syncStatus === "synced") {
-      const syncResult = await syncLeadToHubSpot({
-        accessToken: config.hubspotAccessToken,
-        baseUrl: config.hubspotBaseUrl,
-        telegramUserId: meta.telegramUserId,
-        hubspotDefaultOwnerId: config.hubspotDefaultOwnerId,
-        username: meta.username,
-        extraction,
+    let extraction: LeadExtraction;
+    try {
+      extraction = await extractLeadQualification({
+        apiKey: config.openAiApiKey,
+        rawMessage: rawMessage,
       });
+    } catch (error: unknown) {
+      const syncError = error instanceof Error ? error.message : "Unknown OpenAI Error";
+      console.error(`[Error] [Worker_DLQ] OpenAI extraction failed for ${meta.username}: ${syncError}`);
 
-      crmDealId = syncResult.crmDealId;
+      // Explicitly fail the row and halt execution
+      await workerContext.supabaseAdmin
+        .from("telegram_leads")
+        .update({
+          sync_status: "failed",
+          sync_error_log: syncError,
+        })
+        .eq("id", rowId);
+      return; 
+    }
+
+    const intentAction = evaluateLeadSyncState(extraction);
+    let finalSyncStatus: string = intentAction; // Passes through to Postgres if no intention to sync 
+    let crmDealId: string | null = null;
+    let syncError: string | null = null;
+
+    if (intentAction === "synced") {
+      try {
+        const syncResult = await syncLeadToHubSpot({
+          accessToken: config.hubspotAccessToken,
+          baseUrl: config.hubspotBaseUrl,
+          telegramUserId: meta.telegramUserId,
+          hubspotDefaultOwnerId: config.hubspotDefaultOwnerId,
+          username: meta.username,
+          extraction,
+        });
+  
+        crmDealId = syncResult.crmDealId;
+        finalSyncStatus = "synced";
+      } catch (error: unknown) {
+        finalSyncStatus = "failed";
+        syncError = error instanceof Error ? error.message : "Unknown HubSpot Sync Error";
+        console.error(`[Error] [Worker_DLQ] HubSpot sync failed for ${meta.username}: ${syncError}`);
+      }
     }
 
     const updatePayload: TablesUpdate<"telegram_leads"> = {
@@ -107,9 +134,9 @@ async function processAndEnrichLead(
       urgency: extraction.urgency,
       extracted_entities:
         extraction.extracted_entities as TablesUpdate<"telegram_leads">["extracted_entities"],
-      sync_status: syncStatus,
+      sync_status: finalSyncStatus,
       crm_deal_id: crmDealId,
-      sync_error_log: null,
+      sync_error_log: syncError,
     };
 
     const { error: updateError } = await supabaseAdmin
@@ -122,7 +149,7 @@ async function processAndEnrichLead(
     }
 
     console.log(
-      `[Info] [TelegramTriage_Worker] Completed enrichment for row ${rowId} with status ${syncStatus}.`,
+      `[Info] [TelegramTriage_Worker] Completed enrichment for row ${rowId} with status ${finalSyncStatus}.`,
     );
   } catch (err: unknown) {
     const errorInstance = err instanceof Error
@@ -144,21 +171,11 @@ async function processAndEnrichLead(
 }
 
 export default {
-  // Changing auth to 'secret' forces native Supabase API key validation
-  // fetch: withSupabase({ auth: "secret" }, async (req, ctx) => {
-    // If execution reaches this block, the request is ALREADY verified.
-    // ctx.supabaseAdmin is pre-authenticated and ready to bypass RLS.
-
-fetch: withSupabase({ auth: "none" }, async (req, ctx) => {
+  async fetch(req: Request) {
     const config = getConfig();
 
-    // 2. Manually validate the internal database webhook secret
     const internalSecret = req.headers.get("x-internal-webhook-secret");
-    
     if (!internalSecret || internalSecret !== config.internalWebhookSecret) {
-      console.warn(internalSecret);
-      console.warn(config.internalWebhookSecret);
-      
       console.warn(`[Warn] [Worker_Auth] Unauthorized database webhook rejected.`);
       return new Response(JSON.stringify({ error: "Access Denied" }), { status: 403 });
     }
@@ -172,10 +189,19 @@ fetch: withSupabase({ auth: "none" }, async (req, ctx) => {
       return new Response(JSON.stringify({ error: "Malformed payload" }), { status: 400 });
     }
 
-    // 3. Process only database INSERT events that are pending sync
     if (payload.type !== "INSERT" || payload.record.sync_status !== "pending") {
       return new Response(JSON.stringify({ message: "Ignored" }), { status: 200 });
     }
+
+    const supabaseUrl = Deno.env.get("SUPABASE_URL");
+    const supabaseServiceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+
+    if (!supabaseUrl || !supabaseServiceRoleKey) {
+      console.error(`[Error] [Worker_Config] Missing Supabase environment variables.`);
+      return new Response(JSON.stringify({ error: "Internal Server Error" }), { status: 500 });
+    }
+
+    const supabaseAdmin = createClient<Database>(supabaseUrl, supabaseServiceRoleKey);
 
     const rowId = payload.record.id;
     const raw_message = payload.record.raw_message;
@@ -183,14 +209,13 @@ fetch: withSupabase({ auth: "none" }, async (req, ctx) => {
     const telegram_user_id = payload.record.telegram_user_id;
 
     try {
-      const supabaseAdmin: SupabaseClient<Database> = ctx.supabaseAdmin;
-
+      // 4. Hand over to background thread
       EdgeRuntime.waitUntil(
         processAndEnrichLead(
           rowId,
           raw_message,
           { telegramUserId: telegram_user_id, username },
-          { supabaseAdmin, config: getConfig() },
+          { supabaseAdmin, config },
         ),
       );
 
@@ -202,5 +227,5 @@ fetch: withSupabase({ auth: "none" }, async (req, ctx) => {
         { status: 500 },
       );
     }
-  }),
+  },
 };
