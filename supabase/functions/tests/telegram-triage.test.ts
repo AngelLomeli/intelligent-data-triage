@@ -27,16 +27,16 @@ if (typeof (globalThis as any).EdgeRuntime === "undefined") {
 
 Deno.test("Identity Fallback - Full Data", (): void => {
   const message: TelegramMessage = {
-    message_id: 101,
+    message_id: "101",
     from: {
-      id: 9001,
+      id: "9001",
       is_bot: false,
       first_name: "Jane",
       last_name: "Doe",
       username: "jane_doe",
     },
     chat: {
-      id: 7001,
+      id: "7001",
       type: "private",
     },
     date: 1_718_000_000,
@@ -48,21 +48,21 @@ Deno.test("Identity Fallback - Full Data", (): void => {
 
 Deno.test("Identity Fallback - Restrictive Privacy", (): void => {
   const message: TelegramMessage = {
-    message_id: 102,
+    message_id: "102",
     from: {
-      id: 9002,
+      id: "9002",
       is_bot: false,
       first_name: "",
     },
     chat: {
-      id: 7002,
+      id: "7002",
       type: "private",
     },
     date: 1_718_000_001,
     text: "Hello",
   };
 
-  assertEquals(buildTelegramUsername(message), "unknown_user");
+  assertEquals(buildTelegramUsername(message), "unknown_user_9002");
 });
 
 Deno.test("State Machine - Ignored Path Mock", (): void => {
@@ -235,7 +235,7 @@ Deno.test("HubSpot Service - Successful Lead Sync", async (): Promise<void> => {
     const result = await syncLeadToHubSpot({
       accessToken: "test-hubspot-token",
       baseUrl: "https://api.hubapi.com/crm/v3/objects",
-      telegramUserId: 9001,
+      telegramUserId: "9001",
       username: "jane_doe",
       extraction,
       hubspotDefaultOwnerId: "12345678", // Added missing argument
@@ -271,11 +271,11 @@ Deno.test("Ingest Router - Rejects Unauthorized Webhook", async (): Promise<void
   try {
     const response = await AppRouter.fetch(request);
     
-    if (response.status !== 403) {
+    if (response.status !== 401) {
       console.error("[Debug] Unexpected Response:", await response.text());
     }
     
-    assertEquals(response.status, 403);
+    assertEquals(response.status, 401);
   } finally {
     if (originalSecret) Deno.env.set("TELEGRAM_WEBHOOK_SECRET", originalSecret);
     else Deno.env.delete("TELEGRAM_WEBHOOK_SECRET");
@@ -284,14 +284,12 @@ Deno.test("Ingest Router - Rejects Unauthorized Webhook", async (): Promise<void
 
 // NEW TEST: Verifies our new defense-in-depth internal token logic
 Deno.test("Worker Router - Rejects Unauthorized Internal Webhook", async (): Promise<void> => {
-  // 1. Capture ambient state
   const originalSecret = Deno.env.get("INTERNAL_WEBHOOK_SECRET");
   const originalUrl = Deno.env.get("SUPABASE_URL");
   const originalServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   const originalPublishable = Deno.env.get("SUPABASE_PUBLISHABLE_KEY");
   const originalSecretKey = Deno.env.get("SUPABASE_SECRET_KEY");
 
-  // 2. Set explicit test values
   Deno.env.set("INTERNAL_WEBHOOK_SECRET", "secure-internal-token");
   Deno.env.set("SUPABASE_URL", "https://mock-project.supabase.co");
   Deno.env.set("SUPABASE_SERVICE_ROLE_KEY", "mock-service-role-key");
@@ -308,12 +306,10 @@ Deno.test("Worker Router - Rejects Unauthorized Internal Webhook", async (): Pro
   });
 
   try {
-    // 3. Pass ONLY the request. withSupabase injects the context automatically.
     const response = await WorkerRouter.fetch(request);
     console.warn(await response.json());
-    assertEquals(response.status, 403);
+    assertEquals(response.status, 401);
   } finally {
-    // 4. Clean up environment
     if (originalSecret) Deno.env.set("INTERNAL_WEBHOOK_SECRET", originalSecret);
     else Deno.env.delete("INTERNAL_WEBHOOK_SECRET");
 

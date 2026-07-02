@@ -8,16 +8,23 @@ import {
   hasRequiredTelegramFields,
 } from "./services/telegram.ts";
 import { DB_TIMEOUT_ERROR, withTimeout } from "$shared/utils.ts";
+import JSONBig from "json-bigint";
 
 const DB_TIMEOUT_MS = 4000;
+const JSONBigSafe = JSONBig({ storeAsString: true });
+let supabaseAdminInstance: ReturnType<typeof createClient<Database>> | null = null;
 
-const SUPABASE_URL = Deno.env.get("SUPABASE_URL");
-const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-
-// Global scope keeps connection alive for warm calls
-const supabaseAdmin = (SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY) 
-  ? createClient<Database>(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
-  : null;
+function getSupabaseAdmin() {
+  if (!supabaseAdminInstance) {
+    const url = Deno.env.get("SUPABASE_URL");
+    const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    
+    if (url && key) {
+      supabaseAdminInstance = createClient<Database>(url, key);
+    }
+  }
+  return supabaseAdminInstance;
+}
 
 type AppConfig = {
   environment: string;
@@ -72,13 +79,20 @@ export default {
 
     if (!incomingToken || incomingToken !== config.telegramWebhookSecret) {
       console.warn(`[Error] [TelegramTriage_Auth] Unauthorized webhook attempt rejected.`);
-      return new Response(JSON.stringify({ error: "Access Denied" }), { status: 403 });
+      return new Response(JSON.stringify({ error: "Access Denied" }), { status: 401 });
+    }
+
+    const contentLength = Number(req.headers.get("content-length") || 0);
+    if (contentLength > 5 * 1024 * 1024) {
+      console.warn(`[Warn] [TelegramTriage_Request] Payload rejected: Exceeded 5MB limit.`);
+      return new Response(JSON.stringify({ error: "Payload too large" }), { status: 413 });
     }
 
     let payload: TelegramWebhookPayload;
 
     try {
-      payload = await req.json() as TelegramWebhookPayload;
+      const rawText = await req.text();
+      payload = JSONBigSafe.parse(rawText);
     } catch (err: unknown) {
       const errorInstance = err instanceof Error ? err : new Error("Unknown payload parse error");
       console.error(`[Error] [TelegramTriage_Request] ${errorInstance.message}`);
@@ -96,16 +110,16 @@ export default {
       return new Response(JSON.stringify({ error: "Malformed payload" }), { status: 400 });
     }
 
-    const telegram_user_id = message.from.id;
-    const telegram_chat_id = message.chat.id;
-    const message_id = message.message_id;
+    const telegram_user_id = message.from.id.toString();
+    const telegram_chat_id = message.chat.id.toString();
+    const message_id = message.message_id.toString();
     const raw_message = message.text;
     const username = buildTelegramUsername(message);
 
     try {
+      const supabaseAdmin = getSupabaseAdmin();
       if (!supabaseAdmin) {
         console.error(`[Error] [TelegramTriage_Config] Missing Supabase environment variables.`);
-        // 3. Data Loss Fix: Return 500 so Telegram retries
         return new Response(JSON.stringify({ error: "Internal Server Error" }), { status: 500 });
       }
 
@@ -129,6 +143,7 @@ export default {
       const { data, error } = await withTimeout(insertOperation, DB_TIMEOUT_MS) as InsertLeadIdResult;
 
       if (error) {
+        console.error(error);
         const errorInstance = error instanceof Error ? error : new Error("Unknown database insert error");
         console.error(`[Error] [TelegramTriage_Database] ${errorInstance.message}`);
         return new Response(JSON.stringify({ success: false, error: "Write failed" }), { status: 503 });

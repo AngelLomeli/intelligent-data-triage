@@ -41,12 +41,12 @@ export type Database = {
           extracted_entities: Json | null
           id: string
           intent: string | null
-          message_id: number
+          message_id: string
           raw_message: string
           sync_error_log: string | null
           sync_status: string | null
-          telegram_chat_id: number
-          telegram_user_id: number
+          telegram_chat_id: string
+          telegram_user_id: string
           updated_at: string
           urgency: string | null
           username: string | null
@@ -57,12 +57,12 @@ export type Database = {
           extracted_entities?: Json | null
           id?: string
           intent?: string | null
-          message_id: number
+          message_id: string
           raw_message: string
           sync_error_log?: string | null
           sync_status?: string | null
-          telegram_chat_id: number
-          telegram_user_id: number
+          telegram_chat_id: string
+          telegram_user_id: string
           updated_at?: string
           urgency?: string | null
           username?: string | null
@@ -73,12 +73,12 @@ export type Database = {
           extracted_entities?: Json | null
           id?: string
           intent?: string | null
-          message_id?: number
+          message_id?: string
           raw_message?: string
           sync_error_log?: string | null
           sync_status?: string | null
-          telegram_chat_id?: number
-          telegram_user_id?: number
+          telegram_chat_id?: string
+          telegram_user_id?: string
           updated_at?: string
           urgency?: string | null
           username?: string | null
@@ -90,7 +90,31 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
-      [_ in never]: never
+      claim_pending_leads: {
+        Args: { batch_size?: number }
+        Returns: {
+          created_at: string
+          crm_deal_id: string | null
+          extracted_entities: Json | null
+          id: string
+          intent: string | null
+          message_id: string
+          raw_message: string
+          sync_error_log: string | null
+          sync_status: string | null
+          telegram_chat_id: string
+          telegram_user_id: string
+          updated_at: string
+          urgency: string | null
+          username: string | null
+        }[]
+        SetofOptions: {
+          from: "*"
+          to: "telegram_leads"
+          isOneToOne: false
+          isSetofReturn: true
+        }
+      }
     }
     Enums: {
       [_ in never]: never

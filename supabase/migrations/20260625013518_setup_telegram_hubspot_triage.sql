@@ -1,0 +1,121 @@
+create extension if not exists moddatetime with schema extensions;
+create extension if not exists pg_net with schema extensions;
+create extension if not exists pg_cron;
+
+create table public.telegram_leads (
+    id uuid default gen_random_uuid() primary key,
+    
+    -- Telegram
+    telegram_user_id text not null,
+    telegram_chat_id text not null,
+    message_id text not null,
+    username text,
+    raw_message text not null,
+    
+    -- LLM
+    intent text,
+    urgency text check (urgency in ('low', 'medium', 'high')),
+    extracted_entities jsonb default '{}'::jsonb,
+    
+    -- internal
+    sync_status text default 'pending' check (sync_status in ('pending', 'processing', 'synced', 'failed', 'ignored')),
+    crm_deal_id text,
+    sync_error_log text,
+    
+    created_at timestamp with time zone default timezone('utc'::text, now()) not null,
+    updated_at timestamp with time zone default timezone('utc'::text, now()) not null
+);
+
+create trigger handle_updated_at
+  before update on public.telegram_leads
+  for each row execute function moddatetime(updated_at);
+
+alter table public.telegram_leads enable row level security;
+grant select, insert, update, delete on table public.telegram_leads to service_role;
+
+create index idx_leads_sync_status on public.telegram_leads(sync_status) where sync_status = 'pending';
+
+create or replace function public.claim_pending_leads(batch_size int default 5)
+returns setof public.telegram_leads
+language sql
+as $$
+  with claimed as (
+    select id 
+    from public.telegram_leads
+    where sync_status = 'pending'
+    limit batch_size
+    for update skip locked
+  )
+  update public.telegram_leads
+  set sync_status = 'processing',
+      updated_at = timezone('utc'::text, now())
+  where id in (select id from claimed)
+  returning *;
+$$;
+
+create or replace function public.trigger_telegram_worker()
+returns trigger language plpgsql security definer
+as $$
+declare
+  webhook_payload jsonb;
+  request_id bigint;
+  scoped_token text;
+begin
+  select decrypted_secret into scoped_token
+  from vault.decrypted_secrets
+  where name = 'telegram_worker_token';
+
+  if scoped_token is null then
+    scoped_token := 'local_dev_fallback_unsecured';
+  end if;
+
+  webhook_payload := jsonb_build_object(
+    'type', 'WAKE_UP',
+    'table', TG_TABLE_NAME,
+    'timestamp', timezone('utc'::text, now())
+  );
+
+  select net.http_post(
+    url := 'http://host.docker.internal:54321/functions/v1/telegram-worker',
+    headers := jsonb_build_object(
+      'Content-Type', 'application/json',
+      'X-Internal-Webhook-Secret', scoped_token
+    ),
+    body := webhook_payload
+  ) into request_id;
+
+  return NEW;
+end;
+$$;
+
+drop trigger if exists on_lead_inserted on public.telegram_leads;
+drop trigger if exists on_lead_retried on public.telegram_leads;
+
+create trigger on_lead_inserted
+  after insert on public.telegram_leads
+  for each row
+  execute function public.trigger_telegram_worker();
+
+create trigger on_lead_retried
+  after update of sync_status on public.telegram_leads
+  for each row
+  when (old.sync_status in ('failed', 'processing') and new.sync_status = 'pending')
+  execute function public.trigger_telegram_worker();
+
+--DLQ sweep
+select cron.schedule(
+  'requeue_stale_leads', 
+  '* * * * *',        
+  $$
+    update public.telegram_leads
+    set sync_status = 'pending'
+    where id in (
+      select id 
+      from public.telegram_leads
+      where (sync_status = 'failed' and updated_at < timezone('utc'::text, now()) - interval '2 minutes')
+         or (sync_status = 'processing' and updated_at < timezone('utc'::text, now()) - interval '5 minutes')
+      limit 10 
+      for update skip locked
+    );
+  $$
+);

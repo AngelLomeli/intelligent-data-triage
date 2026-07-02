@@ -3,7 +3,7 @@ import type { LeadExtraction } from "./openai.ts";
 type SyncLeadToHubSpotArgs = {
   accessToken: string;
   baseUrl: string;
-  telegramUserId: number;
+  telegramUserId: string;
   username: string;
   extraction: LeadExtraction;
   hubspotDefaultOwnerId: string;
@@ -58,7 +58,7 @@ type HubSpotRequestContext = {
 };
 
 type EnsureHubSpotContactArgs = HubSpotRequestContext & {
-  telegramUserId: number;
+  telegramUserId: string;
   username: string;
   extraction: LeadExtraction;
 };
@@ -95,7 +95,6 @@ async function ensureHubSpotContact(
 ): Promise<string> {
   const { headers, baseUrl, telegramUserId, username, extraction } = args;
 
-  const telegramUserIdString = telegramUserId.toString();
   const targetProperty = "telegram_user_id";
 
   const searchPayload = {
@@ -103,7 +102,7 @@ async function ensureHubSpotContact(
       filters: [{
         propertyName: targetProperty,
         operator: "EQ",
-        value: telegramUserIdString,
+        value: telegramUserId,
       }],
     }],
   };
@@ -146,7 +145,7 @@ async function ensureHubSpotContact(
     const contactProperties: ContactProperties = {
       firstname: firstName,
       lastname: lastName,
-      telegram_user_id: telegramUserIdString,
+      telegram_user_id: telegramUserId,
     };
 
     if (extraction.extracted_entities.company_name) {
@@ -268,7 +267,9 @@ Tech Stack: ${tags}
     extraction.urgency,
     extraction.extracted_entities.project_type ?? "default", // Handle null case
   );
-  const dealAmount = extraction.extracted_entities.estimated_budget?.toString() || "1500";
+  const dealAmount = typeof extraction.extracted_entities.estimated_budget === 'number' 
+  ? extraction.extracted_entities.estimated_budget.toString()
+  : "1500";
 
   const dealAssociations: DealPayload["associations"] = [{
     to: { id: contactId },

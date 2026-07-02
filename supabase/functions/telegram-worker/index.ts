@@ -9,14 +9,21 @@ import {
   extractLeadQualification,
 } from "./services/openai.ts";
 import { syncLeadToHubSpot } from "./services/hubspot.ts";
+import { DB_TIMEOUT_ERROR, withTimeout } from "$shared/utils.ts";
 
-const SUPABASE_URL = Deno.env.get("SUPABASE_URL");
-const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+let supabaseAdminInstance: ReturnType<typeof createClient<Database>> | null = null;
 
-// Global scope keeps connection alive for warm calls
-const supabaseAdmin = (SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY) 
-  ? createClient<Database>(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
-  : null;
+function getSupabaseAdmin() {
+  if (!supabaseAdminInstance) {
+    const url = Deno.env.get("SUPABASE_URL");
+    const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    
+    if (url && key) {
+      supabaseAdminInstance = createClient<Database>(url, key);
+    }
+  }
+  return supabaseAdminInstance;
+}
 
 type AppConfig = {
   environment: string;
@@ -28,20 +35,14 @@ type AppConfig = {
 };
 
 type LeadMeta = {
-  telegramUserId: number;
+  telegramUserId: string;
   username: string;
 };
 
 type DatabaseWebhookPayload = {
-  type: "INSERT";
-  table: "telegram_leads";
-  record: {
-    id: string;
-    raw_message: string;
-    username: string;
-    telegram_user_id: number;
-    sync_status: string;
-  };
+  type: "WAKE_UP";
+  table: string;
+  timestamp: string;
 };
 
 function getConfig(): AppConfig {
@@ -61,7 +62,7 @@ function getConfig(): AppConfig {
   };
 }
 
-export type LeadSyncState = "synced" | "ignored"
+export type LeadSyncState = "synced" | "ignored";
 
 export function evaluateLeadSyncState(extraction: LeadExtraction): LeadSyncState {
   if (
@@ -87,12 +88,19 @@ async function processAndEnrichLead(
     let extraction: LeadExtraction;
     try {
       extraction = await extractLeadQualification({
-        apiKey: config.openAiApiKey,
+        apiKey: config.openAiApiKey, 
         rawMessage: rawMessage,
       });
     } catch (error: unknown) {
       const syncError = error instanceof Error ? error.message : "Unknown OpenAI Error";
-      console.error(`[Error] [Worker_DLQ] OpenAI extraction failed for ${meta.username}: ${syncError}`);
+      
+      console.error(JSON.stringify({
+        level: "error",
+        service: "Worker_DLQ",
+        username: meta.username,
+        error: syncError,
+        raw_message: rawMessage
+      }));
 
       await supabaseAdmin
         .from("telegram_leads")
@@ -125,7 +133,6 @@ async function processAndEnrichLead(
       }
     }
 
-    // 2. The Final Update
     const { error: updateError } = await supabaseAdmin
       .from("telegram_leads")
       .update({
@@ -138,14 +145,12 @@ async function processAndEnrichLead(
       })
       .eq("id", rowId);
 
-    // 3. Disarmed Error Trap: Throw to outer block, but DO NOT retry the DB
     if (updateError) throw updateError;
 
     console.log(`[Info] [TelegramTriage_Worker] Completed row ${rowId} with status ${finalSyncStatus}.`);
   } catch (err: unknown) {
     const errorInstance = err instanceof Error ? err : new Error("Unknown background worker error");
     console.error(`[Error] [TelegramTriage_Worker] Critical Failure: ${errorInstance.message}`);
-    // Removed the secondary DB update attempt here. If it reached this point from an updateError, the DB is unreachable.
   }
 }
 
@@ -156,7 +161,7 @@ export default {
     const internalSecret = req.headers.get("x-internal-webhook-secret");
     if (!internalSecret || internalSecret !== config.internalWebhookSecret) {
       console.warn(`[Warn] [Worker_Auth] Unauthorized database webhook rejected.`);
-      return new Response(JSON.stringify({ error: "Access Denied" }), { status: 403 });
+      return new Response(JSON.stringify({ error: "Access Denied" }), { status: 401 });
     }
 
     let payload: DatabaseWebhookPayload;
@@ -168,23 +173,11 @@ export default {
       return new Response(JSON.stringify({ error: "Malformed payload" }), { status: 400 });
     }
 
-    if (payload.type !== "INSERT" || payload.record.sync_status !== "pending") {
-      return new Response(JSON.stringify({ message: "Ignored" }), { status: 200 });
+    if (payload.type !== "WAKE_UP") {
+      return new Response(JSON.stringify({ message: "Ignored non-wakeup event" }), { status: 200 });
     }
 
-    const supabaseUrl = Deno.env.get("SUPABASE_URL");
-    const supabaseServiceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-
-    if (!supabaseUrl || !supabaseServiceRoleKey) {
-      console.error(`[Error] [Worker_Config] Missing Supabase environment variables.`);
-      return new Response(JSON.stringify({ error: "Internal Server Error" }), { status: 500 });
-    }
-
-    const rowId = payload.record.id;
-    const raw_message = payload.record.raw_message;
-    const username = payload.record.username;
-    const telegram_user_id = payload.record.telegram_user_id;
-
+    const supabaseAdmin = getSupabaseAdmin();
     if (!supabaseAdmin) {
       console.error(`[Error] [Worker_Config] Missing Supabase environment variables.`);
       return new Response(JSON.stringify({ error: "Internal Server Error" }), { status: 500 });
@@ -192,13 +185,51 @@ export default {
 
     try {
       EdgeRuntime.waitUntil(
-        processAndEnrichLead(
-          supabaseAdmin,
-          rowId,
-          raw_message,
-          { telegramUserId: telegram_user_id, username },
-          config,
-        ),
+        (async () => {
+          try {
+            const { data: leads, error: claimError } = await supabaseAdmin
+              .rpc('claim_pending_leads', { batch_size: 5 });
+
+            if (claimError) throw claimError;
+
+            if (!leads || leads.length === 0) {
+              console.log("[Info] Wake-up ping received, but queue is empty. Terminating.");
+              return;
+            }
+
+            console.log(`[Info] Claimed ${leads.length} leads. Beginning batch processing.`);
+
+            const WORKER_TIMEOUT_MS = 25000;
+            for (const lead of leads) {
+              try {
+                await withTimeout(
+                  processAndEnrichLead(
+                    supabaseAdmin,
+                    lead.id,
+                    lead.raw_message,
+                    { telegramUserId: lead.telegram_user_id, username: lead.username ?? `unknown_user_${lead.telegram_user_id}` },
+                    config,
+                  ),
+                  WORKER_TIMEOUT_MS
+                );
+              } catch (err: unknown) {
+                const isTimeout = err instanceof Error && err.message === DB_TIMEOUT_ERROR;
+                const syncError = isTimeout 
+                  ? "Worker execution timed out to prevent hard termination." 
+                  : "Worker pipeline crashed unexpectedly.";
+                
+                console.error(`[Error] [Worker_Lifecycle] Row ${lead.id} failed: ${syncError}`);
+                
+                await supabaseAdmin
+                  .from("telegram_leads")
+                  .update({ sync_status: "failed", sync_error_log: syncError })
+                  .eq("id", lead.id);
+              }
+            }
+          } catch (criticalError) {
+            console.error("[Critical Error] Batch orchestration failed:", criticalError);
+          }
+        })()
       );
 
       return new Response(JSON.stringify({ success: true }), { status: 200 });
