@@ -46,6 +46,7 @@ export type Database = {
           sync_error_log: string | null
           sync_status: string | null
           telegram_chat_id: string
+          telegram_file_id: string | null
           telegram_user_id: string
           updated_at: string
           urgency: string | null
@@ -62,6 +63,7 @@ export type Database = {
           sync_error_log?: string | null
           sync_status?: string | null
           telegram_chat_id: string
+          telegram_file_id?: string | null
           telegram_user_id: string
           updated_at?: string
           urgency?: string | null
@@ -78,6 +80,7 @@ export type Database = {
           sync_error_log?: string | null
           sync_status?: string | null
           telegram_chat_id?: string
+          telegram_file_id?: string | null
           telegram_user_id?: string
           updated_at?: string
           urgency?: string | null
@@ -103,6 +106,7 @@ export type Database = {
           sync_error_log: string | null
           sync_status: string | null
           telegram_chat_id: string
+          telegram_file_id: string | null
           telegram_user_id: string
           updated_at: string
           urgency: string | null

@@ -18,6 +18,9 @@ export interface TelegramMessage {
   };
   date: number; // Leave date as number (standard 32-bit Unix timestamp is perfectly safe)
   text?: string;
+  caption?: string;
+  photo?: Array<{ file_id: string; file_size?: number; width?: number; height?: number }>;
+  document?: { file_id: string; file_name?: string; mime_type?: string; file_size?: number };
 }
 
 export interface TelegramUser {
@@ -52,9 +55,20 @@ export function hasRequiredTelegramFields(
   from: { id: string | number; first_name: string; username?: string; last_name?: string };
   chat: { id: string| number };
 } {
+  const hasTextOrCaption = typeof message.text === "string" || typeof message.caption === "string";
   return isStringOrNumber(message.message_id) &&
-    typeof message.text === "string" &&
+    hasTextOrCaption &&
     isStringOrNumber(message.from?.id) &&
     typeof message.from?.first_name === "string" &&
     isStringOrNumber(message.chat?.id);
+}
+
+export function getTelegramFileId(message: TelegramMessage): string | null {
+  if (message.photo && message.photo.length > 0) {
+    return message.photo[message.photo.length - 1].file_id;
+  }
+  if (message.document) {
+    return message.document.file_id;
+  }
+  return null;
 }

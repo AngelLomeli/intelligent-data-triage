@@ -32,11 +32,13 @@ type AppConfig = {
   hubspotAccessToken: string;
   hubspotBaseUrl: string;
   hubspotDefaultOwnerId: string;
+  telegramBotToken: string;
 };
 
 type LeadMeta = {
   telegramUserId: string;
   username: string;
+  telegramFileId: string | null;
 };
 
 type DatabaseWebhookPayload = {
@@ -51,6 +53,7 @@ function getConfig(): AppConfig {
   const openAiApiKey = Deno.env.get("OPENAI_API_KEY") ?? "";
   const hubspotAccessToken = Deno.env.get("HUBSPOT_ACCESS_TOKEN") ?? "";
   const hubspotDefaultOwnerId = Deno.env.get("HUBSPOT_DEFAULT_OWNER_ID") ?? "";
+  const telegramBotToken = Deno.env.get("TELEGRAM_BOT_TOKEN") ?? "";
 
   return {
     environment,
@@ -58,7 +61,8 @@ function getConfig(): AppConfig {
     openAiApiKey,
     hubspotAccessToken,
     hubspotBaseUrl: "https://api.hubapi.com/crm/objects/2026-03",
-    hubspotDefaultOwnerId: hubspotDefaultOwnerId
+    hubspotDefaultOwnerId: hubspotDefaultOwnerId,
+    telegramBotToken,
   };
 }
 
@@ -113,6 +117,43 @@ async function processAndEnrichLead(
     let finalSyncStatus: string = intentAction;
     let crmDealId: string | null = null;
     let syncError: string | null = null;
+    let attachmentUrl: string | undefined = undefined;
+
+    if (intentAction === "synced" && meta.telegramFileId && config.telegramBotToken) {
+      try {
+        console.log(`[Info] [TelegramTriage_Worker] Processing attachment ${meta.telegramFileId}`);
+        const getFileRes = await fetch(`https://api.telegram.org/bot${config.telegramBotToken}/getFile?file_id=${meta.telegramFileId}`);
+        const getFileData = await getFileRes.json();
+
+        if (getFileData.ok && getFileData.result.file_path) {
+          const filePath = getFileData.result.file_path;
+          const downloadRes = await fetch(`https://api.telegram.org/file/bot${config.telegramBotToken}/${filePath}`);
+          const blob = await downloadRes.blob();
+          
+          const storagePath = `${rowId}/${filePath.split('/').pop()}`;
+          const { error: uploadError } = await supabaseAdmin
+            .storage
+            .from('lead_attachments')
+            .upload(storagePath, blob, {
+              contentType: downloadRes.headers.get('content-type') || 'application/octet-stream',
+              upsert: true
+            });
+
+          if (uploadError) throw uploadError;
+
+          const { data: signedUrlData, error: signedUrlError } = await supabaseAdmin
+            .storage
+            .from('lead_attachments')
+            .createSignedUrl(storagePath, 315360000); // 10 years expiration
+
+          if (signedUrlError) throw signedUrlError;
+          
+          attachmentUrl = signedUrlData.signedUrl;
+        }
+      } catch (err) {
+         console.warn(`[Warn] [TelegramTriage_Worker] Failed to process attachment: ${err}`);
+      }
+    }
 
     if (intentAction === "synced") {
       try {
@@ -123,6 +164,7 @@ async function processAndEnrichLead(
           hubspotDefaultOwnerId: config.hubspotDefaultOwnerId,
           username: meta.username,
           extraction,
+          attachmentUrl,
         });
         crmDealId = syncResult.crmDealId;
         finalSyncStatus = "synced";
@@ -200,32 +242,38 @@ export default {
             console.log(`[Info] Claimed ${leads.length} leads. Beginning batch processing.`);
 
             const WORKER_TIMEOUT_MS = 25000;
-            for (const lead of leads) {
-              try {
-                await withTimeout(
-                  processAndEnrichLead(
-                    supabaseAdmin,
-                    lead.id,
-                    lead.raw_message,
-                    { telegramUserId: lead.telegram_user_id, username: lead.username ?? `unknown_user_${lead.telegram_user_id}` },
-                    config,
-                  ),
-                  WORKER_TIMEOUT_MS
-                );
-              } catch (err: unknown) {
-                const isTimeout = err instanceof Error && err.message === DB_TIMEOUT_ERROR;
-                const syncError = isTimeout 
-                  ? "Worker execution timed out to prevent hard termination." 
-                  : "Worker pipeline crashed unexpectedly.";
-                
-                console.error(`[Error] [Worker_Lifecycle] Row ${lead.id} failed: ${syncError}`);
-                
-                await supabaseAdmin
-                  .from("telegram_leads")
-                  .update({ sync_status: "failed", sync_error_log: syncError })
-                  .eq("id", lead.id);
-              }
-            }
+            await Promise.allSettled(
+              leads.map(async (lead) => {
+                try {
+                  await withTimeout(
+                    processAndEnrichLead(
+                      supabaseAdmin,
+                      lead.id,
+                      lead.raw_message,
+                      { 
+                        telegramUserId: lead.telegram_user_id, 
+                        username: lead.username ?? `unknown_user_${lead.telegram_user_id}`,
+                        telegramFileId: lead.telegram_file_id 
+                      },
+                      config,
+                    ),
+                    WORKER_TIMEOUT_MS
+                  );
+                } catch (err: unknown) {
+                  const isTimeout = err instanceof Error && err.message === DB_TIMEOUT_ERROR;
+                  const syncError = isTimeout 
+                    ? "Worker execution timed out to prevent hard termination." 
+                    : "Worker pipeline crashed unexpectedly.";
+                  
+                  console.error(`[Error] [Worker_Lifecycle] Row ${lead.id} failed: ${syncError}`);
+                  
+                  await supabaseAdmin
+                    .from("telegram_leads")
+                    .update({ sync_status: "failed", sync_error_log: syncError })
+                    .eq("id", lead.id);
+                }
+              })
+            );
           } catch (criticalError) {
             console.error("[Critical Error] Batch orchestration failed:", criticalError);
           }

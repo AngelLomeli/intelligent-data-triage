@@ -7,6 +7,7 @@ type SyncLeadToHubSpotArgs = {
   username: string;
   extraction: LeadExtraction;
   hubspotDefaultOwnerId: string;
+  attachmentUrl?: string | null;
 };
 
 type HubSpotSearchResponse = {
@@ -73,6 +74,7 @@ type CreateHubSpotDealArgs = HubSpotRequestContext & {
   username: string;
   extraction: LeadExtraction;
   hubspotDefaultOwnerId: string;
+  attachmentUrl?: string | null;
 };
 
 async function parseJsonResponse<T>(response: Response): Promise<T> {
@@ -252,12 +254,16 @@ async function createHubSpotDeal(
     ? extraction.extracted_entities.technical_tags.join(", ")
     : "None specified";
 
-  const enrichedDescription = `
+  let enrichedDescription = `
 Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
 Timeline: ${extraction.extracted_entities.estimated_timeline ?? "Not specified"}
 Urgency: ${extraction.urgency}
 Tech Stack: ${tags}
   `.trim();
+
+  if (args.attachmentUrl) {
+    enrichedDescription += `\n\nAttachment: [View securely in Supabase](${args.attachmentUrl})`;
+  }
 
   const dealName = extraction.extracted_entities.company_name
     ? `Inbound Lead: ${extraction.extracted_entities.company_name}`
@@ -324,7 +330,7 @@ Tech Stack: ${tags}
 export async function syncLeadToHubSpot(
   args: SyncLeadToHubSpotArgs,
 ): Promise<SyncLeadToHubSpotResult> {
-  const { accessToken, baseUrl, telegramUserId, username, extraction, hubspotDefaultOwnerId } = args;
+  const { accessToken, baseUrl, telegramUserId, username, extraction, hubspotDefaultOwnerId, attachmentUrl } = args;
 
   try {
     console.log(`[Info] [HubSpot_Service] Starting CRM sync for Telegram user ${telegramUserId}.`);
@@ -356,6 +362,7 @@ export async function syncLeadToHubSpot(
       username,
       extraction,
       hubspotDefaultOwnerId,
+      attachmentUrl,
     });
 
     console.log(`[Info] [HubSpot_Service] CRM sync completed successfully for Telegram user ${telegramUserId}.`);

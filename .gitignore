@@ -1,3 +1,5 @@
 .vscode/
 .aider*
 supabase/functions/.env
+
+.DS_STORE

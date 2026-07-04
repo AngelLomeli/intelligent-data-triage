@@ -6,6 +6,7 @@ import {
   type TelegramWebhookPayload,
   buildTelegramUsername,
   hasRequiredTelegramFields,
+  getTelegramFileId,
 } from "./services/telegram.ts";
 import { DB_TIMEOUT_ERROR, withTimeout } from "$shared/utils.ts";
 import JSONBig from "json-bigint";
@@ -62,7 +63,7 @@ function getIncomingWebhookToken(req: Request, environment: string): string | nu
 function getTelegramMessage(payload: TelegramWebhookPayload): TelegramMessage | null {
   const message = payload.message; 
   
-  if (!message?.text) {
+  if (!message?.text && !message?.caption) {
     // Edited messages come in with null message, val in payload.edited_message - ignore edits for now
     return null;
   }
@@ -113,8 +114,13 @@ export default {
     const telegram_user_id = message.from.id.toString();
     const telegram_chat_id = message.chat.id.toString();
     const message_id = message.message_id.toString();
-    const raw_message = message.text;
+    let raw_message = message.text || message.caption || "";
     const username = buildTelegramUsername(message);
+    const telegram_file_id = getTelegramFileId(message);
+
+    if (telegram_file_id) {
+      raw_message = `[MEDIA ATTACHED] ${raw_message}`;
+    }
 
     try {
       const supabaseAdmin = getSupabaseAdmin();
@@ -131,6 +137,7 @@ export default {
         message_id,
         username,
         raw_message,
+        telegram_file_id,
         sync_status: "pending",
       };
 

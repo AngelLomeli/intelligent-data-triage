@@ -1,5 +1,11 @@
 {
+  "compilerOptions": {
+    "types": ["./supabase/functions/_shared/globals.d.ts"]
+  },
   "tasks": {
-    "test:telegram": "deno test --config supabase/functions/deno.json --allow-env --allow-net supabase/functions/tests/telegram-triage.test.ts"
+    "test": "deno test --allow-env --env-file=supabase/functions/.env --allow-net --allow-read"
+  },
+  "imports": {
+    "$shared/": "./supabase/functions/_shared/"
   }
 }

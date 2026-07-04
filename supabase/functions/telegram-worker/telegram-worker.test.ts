@@ -1,0 +1,168 @@
+import { assertEquals, assertNotEquals } from "@std/assert";
+import WorkerRouter from "./index.ts";
+import { createClient } from "@supabase/supabase-js";
+import type { Database } from "$shared/database.types.ts";
+
+function setupWorkerEnvironment() {
+  const envCache = {
+    INTERNAL_WEBHOOK_SECRET: Deno.env.get("INTERNAL_WEBHOOK_SECRET"),
+    SUPABASE_URL: Deno.env.get("SUPABASE_URL"),
+    SUPABASE_SERVICE_ROLE_KEY: Deno.env.get("SUPABASE_SERVICE_ROLE_KEY"),
+    OPENAI_API_KEY: Deno.env.get("OPENAI_API_KEY"),
+    HUBSPOT_ACCESS_TOKEN: Deno.env.get("HUBSPOT_ACCESS_TOKEN"),
+    HUBSPOT_DEFAULT_OWNER_ID: Deno.env.get("HUBSPOT_DEFAULT_OWNER_ID"),
+  };
+
+  const LOCAL_DB_URL = "http://127.0.0.1:54321";
+  // const LOCAL_SERVICE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.mock-local-key";
+  const LOCAL_SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+
+  if (!LOCAL_SERVICE_KEY) {
+    throw new Error("Missing SUPABASE_SERVICE_ROLE_KEY. Ensure your local .env is loaded during tests.");
+  }
+
+  Deno.env.set("INTERNAL_WEBHOOK_SECRET", "secure-internal-token");
+  Deno.env.set("SUPABASE_URL", LOCAL_DB_URL);
+  Deno.env.set("SUPABASE_SERVICE_ROLE_KEY", LOCAL_SERVICE_KEY);
+  Deno.env.set("OPENAI_API_KEY", "mock-openai-key");
+  Deno.env.set("HUBSPOT_ACCESS_TOKEN", "mock-hubspot-token");
+  Deno.env.set("HUBSPOT_DEFAULT_OWNER_ID", "mock-owner-999");
+
+  const originalFetch = globalThis.fetch;
+  const testDbClient = createClient<Database>(LOCAL_DB_URL, LOCAL_SERVICE_KEY);
+
+  return {
+    testDbClient,
+    originalFetch,
+    teardown: () => {
+      globalThis.fetch = originalFetch;
+      for (const [key, value] of Object.entries(envCache)) {
+        if (value) Deno.env.set(key, value);
+        else Deno.env.delete(key);
+      }
+    },
+  };
+}
+
+// Add a variable to capture the background promise
+let activeBackgroundTask: Promise<unknown> | null = null;
+
+if (!("EdgeRuntime" in globalThis)) {
+  (globalThis as any).EdgeRuntime = {
+    waitUntil: (promise: Promise<unknown>) => {
+      activeBackgroundTask = promise; // Trap the promise instead of firing it into the void
+    },
+  };
+}
+
+Deno.test("Worker Router - Rejects Unauthorized Webhook Pings", async (): Promise<void> => {
+  const { teardown } = setupWorkerEnvironment();
+  try {
+    const request = new Request("http://localhost/telegram-worker", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-internal-webhook-secret": "wrong-token",
+      },
+      body: JSON.stringify({ type: "WAKE_UP", table: "telegram_leads", timestamp: new Date().toISOString() }),
+    });
+    const response = await WorkerRouter.fetch(request);
+    assertEquals(response.status, 401);
+  } finally {
+    teardown();
+  }
+});
+
+Deno.test("Worker Router - Processes Lead, Hits APIs, and Updates DB", async (): Promise<void> => {
+  const { testDbClient, originalFetch, teardown } = setupWorkerEnvironment();
+  let testRowId: string | null = null;
+
+  globalThis.fetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+
+    if (url.includes("127.0.0.1:54321") || url.includes("localhost:54321")) {
+      return originalFetch(input, init);
+    }
+
+    if (url.includes("api.openai.com")) {
+      const mockExtraction = {
+        triage_category: "sales_lead",
+        urgency: "high",
+        lead_pain_point: "Needs robust automation.",
+        confidence_score: 0.95,
+        extracted_entities: {
+          estimated_budget: 50000,
+          estimated_timeline: "ASAP",
+          company_name: "Test Corp",
+          technical_tags: ["Supabase"],
+          project_type: "cloud_architecture"
+        },
+      };
+      return Promise.resolve(new Response(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify(mockExtraction) } }]
+      }), { 
+        status: 200,
+        headers: { "Content-Type": "application/json" }
+      }));
+    }
+
+    if (url.includes("api.hubapi.com")) {
+      return Promise.resolve(new Response(
+        JSON.stringify({ id: "mock_deal_777" }),
+        { status: 200, headers: { "Content-Type": "application/json" }}));
+    }
+
+    throw new Error(`[Strict Mock Violation] Unhandled network call to: ${url}`);
+  };
+
+  try {
+    const { data: seedData, error: seedError } = await testDbClient
+      .from("telegram_leads")
+      .insert({
+        telegram_user_id: "88888",
+        telegram_chat_id: "99999",
+        message_id: "101",
+        username: "test_client",
+        raw_message: "We have a 50k budget for cloud architecture ASAP.",
+        sync_status: "pending"
+      })
+      .select("id")
+      .single();
+      
+    if (seedError) throw seedError;
+    testRowId = seedData.id;
+
+    const request = new Request("http://localhost/telegram-worker", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-internal-webhook-secret": "secure-internal-token",
+      },
+      body: JSON.stringify({ type: "WAKE_UP", table: "telegram_leads", timestamp: new Date().toISOString() }),
+    });
+
+    const response = await WorkerRouter.fetch(request);
+    assertEquals(response.status, 200);
+
+    if (activeBackgroundTask) {
+      await activeBackgroundTask;
+    }
+    const { data: finalRecord, error: fetchError } = await testDbClient
+      .from("telegram_leads")
+      .select("*")
+      .eq("id", testRowId)
+      .single();
+
+    if (fetchError) throw fetchError;
+
+    assertEquals(finalRecord?.sync_status, "synced");
+    assertEquals(finalRecord?.crm_deal_id, "mock_deal_777");
+    assertNotEquals(finalRecord?.extracted_entities, null);
+
+  } finally {
+    if (testRowId) {
+      await testDbClient.from("telegram_leads").delete().eq("id", testRowId);
+    }
+    teardown();
+  }
+});
