@@ -25,8 +25,7 @@ create table public.telegram_leads (
     sync_error_log text,
     
     created_at timestamp with time zone default timezone('utc'::text, now()) not null,
-    updated_at timestamp with time zone default timezone('utc'::text, now()) not null,
-    unique (telegram_chat_id, message_id)
+    updated_at timestamp with time zone default timezone('utc'::text, now()) not null
 );
 
 create trigger handle_updated_at
@@ -36,7 +35,7 @@ create trigger handle_updated_at
 alter table public.telegram_leads enable row level security;
 grant select, insert, update, delete on table public.telegram_leads to service_role;
 
-create index idx_leads_sync_status on public.telegram_leads(sync_status) where sync_status in ('pending', 'processing', 'failed');
+create index idx_leads_sync_status on public.telegram_leads(sync_status) where sync_status = 'pending';
 
 create or replace function public.claim_pending_leads(batch_size int default 5)
 returns setof public.telegram_leads

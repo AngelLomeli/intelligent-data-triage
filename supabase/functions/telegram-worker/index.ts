@@ -9,10 +9,7 @@ import {
   extractLeadQualification,
 } from "./services/openai.ts";
 import { syncLeadToHubSpot } from "./services/hubspot.ts";
-import { DB_TIMEOUT_ERROR, withTimeout, logger } from "$shared/utils.ts";
-
-const MAX_BATCH_SIZE = 5;
-const TEN_YEARS_IN_SECONDS = 315360000;
+import { DB_TIMEOUT_ERROR, withTimeout } from "$shared/utils.ts";
 
 let supabaseAdminInstance: ReturnType<typeof createClient<Database>> | null = null;
 
@@ -36,14 +33,11 @@ type AppConfig = {
   hubspotBaseUrl: string;
   hubspotDefaultOwnerId: string;
   telegramBotToken: string;
-  workerTimeoutMs: number;
 };
 
 type LeadMeta = {
   telegramUserId: string;
   username: string;
-  telegramChatId: string;
-  messageId: string;
   telegramFileId: string | null;
   extractedEntities: Record<string, unknown> | null;
   attachmentUrl: string | null;
@@ -62,7 +56,6 @@ function getConfig(): AppConfig {
   const hubspotAccessToken = Deno.env.get("HUBSPOT_ACCESS_TOKEN") ?? "";
   const hubspotDefaultOwnerId = Deno.env.get("HUBSPOT_DEFAULT_OWNER_ID") ?? "";
   const telegramBotToken = Deno.env.get("TELEGRAM_BOT_TOKEN") ?? "";
-  const workerTimeoutMs = Number(Deno.env.get("WORKER_TIMEOUT_MS")) || 25000;
 
   return {
     environment,
@@ -72,7 +65,6 @@ function getConfig(): AppConfig {
     hubspotBaseUrl: "https://api.hubapi.com/crm/objects/2026-03",
     hubspotDefaultOwnerId: hubspotDefaultOwnerId,
     telegramBotToken,
-    workerTimeoutMs,
   };
 }
 
@@ -97,12 +89,12 @@ async function processAndEnrichLead(
   config: AppConfig,
 ): Promise<void> {
   try {
-    logger({ level: "info", service: "TelegramTriage_Worker", message: `Starting enrichment for row ${rowId}.` });
+    console.log(`[Info] [TelegramTriage_Worker] Starting enrichment for row ${rowId}.`);
 
     let extraction: LeadExtraction;
     
     if (meta.extractedEntities && Object.keys(meta.extractedEntities).length > 0) {
-      logger({ level: "info", service: "TelegramTriage_Worker", message: `Utilizing cached extraction for row ${rowId}.` });
+      console.log(`[Info] [TelegramTriage_Worker] Utilizing cached extraction for row ${rowId}.`);
       extraction = meta.extractedEntities as unknown as LeadExtraction;
     } else {
       try {
@@ -118,12 +110,13 @@ async function processAndEnrichLead(
           newSyncStatus = "ignored";
         }
         
-        logger({
+        console.error(JSON.stringify({
           level: "error",
           service: "Worker_DLQ",
-          message: syncError,
-          context: { username: meta.username, raw_message: rawMessage }
-        });
+          username: meta.username,
+          error: syncError,
+          raw_message: rawMessage
+        }));
 
         await supabaseAdmin
           .from("telegram_leads")
@@ -141,10 +134,10 @@ async function processAndEnrichLead(
 
     if (intentAction === "synced" && meta.telegramFileId && !attachmentUrl) {
       if (!config.telegramBotToken) {
-        logger({ level: "warn", service: "TelegramTriage_Worker", message: `Skipping attachment ${meta.telegramFileId} because TELEGRAM_BOT_TOKEN is missing from the environment.` });
+        console.warn(`[Warn] [TelegramTriage_Worker] Skipping attachment ${meta.telegramFileId} because TELEGRAM_BOT_TOKEN is missing from the environment.`);
       } else {
         try {
-          logger({ level: "info", service: "TelegramTriage_Worker", message: `Processing attachment ${meta.telegramFileId}` });
+          console.log(`[Info] [TelegramTriage_Worker] Processing attachment ${meta.telegramFileId}`);
           const getFileRes = await fetch(`https://api.telegram.org/bot${config.telegramBotToken}/getFile?file_id=${meta.telegramFileId}`);
           const getFileData = await getFileRes.json();
 
@@ -171,19 +164,18 @@ async function processAndEnrichLead(
             const { data: signedUrlData, error: signedUrlError } = await supabaseAdmin
               .storage
               .from('lead_attachments')
-              .createSignedUrl(storagePath, TEN_YEARS_IN_SECONDS);
+              .createSignedUrl(storagePath, 315360000); // 10 years expiration
 
             if (signedUrlError) throw signedUrlError;
             
             attachmentUrl = signedUrlData.signedUrl;
 
             // Rewrite the internal docker network URL to localhost for Safari testing
-            if (config.environment === "development") {
-              attachmentUrl = attachmentUrl.replace("http://kong:8000", "http://127.0.0.1:54321");
-            }
+            // This string will only ever be present in local development, so it is safe to run unconditionally.
+            attachmentUrl = attachmentUrl.replace("http://kong:8000", "http://127.0.0.1:54321");
           }
         } catch (err) {
-           logger({ level: "warn", service: "TelegramTriage_Worker", message: `Failed to process attachment: ${err}` });
+           console.warn(`[Warn] [TelegramTriage_Worker] Failed to process attachment: ${err}`);
         }
       }
     }
@@ -194,10 +186,8 @@ async function processAndEnrichLead(
           accessToken: config.hubspotAccessToken,
           baseUrl: config.hubspotBaseUrl,
           telegramUserId: meta.telegramUserId,
-          username: meta.username,
-          telegramChatId: meta.telegramChatId,
-          messageId: meta.messageId,
           hubspotDefaultOwnerId: config.hubspotDefaultOwnerId,
+          username: meta.username,
           extraction,
           attachmentUrl,
         });
@@ -206,7 +196,7 @@ async function processAndEnrichLead(
       } catch (error: unknown) {
         finalSyncStatus = "failed";
         syncError = error instanceof Error ? error.message : "Unknown HubSpot Sync Error";
-        logger({ level: "error", service: "Worker_DLQ", message: `HubSpot sync failed: ${syncError}` });
+        console.error(`[Error] [Worker_DLQ] HubSpot sync failed: ${syncError}`);
       }
     }
 
@@ -225,10 +215,10 @@ async function processAndEnrichLead(
 
     if (updateError) throw updateError;
 
-    logger({ level: "info", service: "TelegramTriage_Worker", message: `Completed row ${rowId} with status ${finalSyncStatus}.` });
+    console.log(`[Info] [TelegramTriage_Worker] Completed row ${rowId} with status ${finalSyncStatus}.`);
   } catch (err: unknown) {
     const errorInstance = err instanceof Error ? err : new Error("Unknown background worker error");
-    logger({ level: "error", service: "TelegramTriage_Worker", message: `Critical Failure: ${errorInstance.message}` });
+    console.error(`[Error] [TelegramTriage_Worker] Critical Failure: ${errorInstance.message}`);
   }
 }
 
@@ -237,13 +227,13 @@ export default {
     const config = getConfig();
 
     if (!config.internalWebhookSecret) {
-      logger({ level: "error", service: "Worker_Config", message: "Missing INTERNAL_WEBHOOK_SECRET environment variable." });
+      console.error(`[Error] [Worker_Config] Missing INTERNAL_WEBHOOK_SECRET environment variable.`);
       return new Response(JSON.stringify({ error: "Internal Server Error" }), { status: 500 });
     }
 
     const internalSecret = req.headers.get("x-internal-webhook-secret");
     if (!internalSecret || internalSecret !== config.internalWebhookSecret) {
-      logger({ level: "warn", service: "Worker_Auth", message: "Unauthorized database webhook rejected." });
+      console.warn(`[Warn] [Worker_Auth] Unauthorized database webhook rejected.`);
       return new Response(JSON.stringify({ error: "Access Denied" }), { status: 401 });
     }
 
@@ -252,7 +242,7 @@ export default {
     try {
       payload = await req.json();
     } catch (_err: unknown) {
-      logger({ level: "error", service: "Worker_Request", message: "Failed to parse database webhook payload." });
+      console.error(`[Error] [Worker_Request] Failed to parse database webhook payload.`);
       return new Response(JSON.stringify({ error: "Malformed payload" }), { status: 400 });
     }
 
@@ -262,7 +252,7 @@ export default {
 
     const supabaseAdmin = getSupabaseAdmin();
     if (!supabaseAdmin) {
-      logger({ level: "error", service: "Worker_Config", message: "Missing Supabase environment variables." });
+      console.error(`[Error] [Worker_Config] Missing Supabase environment variables.`);
       return new Response(JSON.stringify({ error: "Internal Server Error" }), { status: 500 });
     }
 
@@ -271,17 +261,18 @@ export default {
         (async () => {
           try {
             const { data: leads, error: claimError } = await supabaseAdmin
-              .rpc('claim_pending_leads', { batch_size: MAX_BATCH_SIZE });
+              .rpc('claim_pending_leads', { batch_size: 5 });
 
             if (claimError) throw claimError;
 
             if (!leads || leads.length === 0) {
-              logger({ level: "info", service: "Worker_Lifecycle", message: "Wake-up ping received, but queue is empty. Terminating." });
+              console.log("[Info] Wake-up ping received, but queue is empty. Terminating.");
               return;
             }
 
-            logger({ level: "info", service: "Worker_Lifecycle", message: `Claimed ${leads.length} leads. Beginning batch processing.` });
+            console.log(`[Info] Claimed ${leads.length} leads. Beginning batch processing.`);
 
+            const WORKER_TIMEOUT_MS = Number(Deno.env.get("WORKER_TIMEOUT_MS")) || 25000;
             await Promise.allSettled(
               leads.map(async (lead) => {
                 try {
@@ -293,24 +284,21 @@ export default {
                       { 
                         telegramUserId: lead.telegram_user_id, 
                         username: lead.username ?? `unknown_user_${lead.telegram_user_id}`,
-                        telegramChatId: lead.telegram_chat_id,
-                        messageId: lead.message_id,
                         telegramFileId: lead.telegram_file_id,
                         extractedEntities: lead.extracted_entities as Record<string, unknown> | null,
                         attachmentUrl: lead.attachment_url
                       },
                       config,
                     ),
-                    config.workerTimeoutMs
+                    WORKER_TIMEOUT_MS
                   );
                 } catch (err: unknown) {
                   const isTimeout = err instanceof Error && err.message === DB_TIMEOUT_ERROR;
-                  const errMessage = err instanceof Error ? err.message : String(err);
                   const syncError = isTimeout 
                     ? "Worker execution timed out to prevent hard termination." 
-                    : `Worker pipeline crashed unexpectedly: ${errMessage}`;
+                    : "Worker pipeline crashed unexpectedly.";
                   
-                  logger({ level: "error", service: "Worker_Lifecycle", message: `Row ${lead.id} failed: ${syncError}`, context: { rowId: lead.id } });
+                  console.error(`[Error] [Worker_Lifecycle] Row ${lead.id} failed: ${syncError}`);
                   
                   await supabaseAdmin
                     .from("telegram_leads")
@@ -320,14 +308,14 @@ export default {
               })
             );
           } catch (criticalError) {
-            logger({ level: "error", service: "Worker_Lifecycle", message: "Batch orchestration failed:", context: { error: criticalError } });
+            console.error("[Critical Error] Batch orchestration failed:", criticalError);
           }
         })()
       );
 
       return new Response(JSON.stringify({ success: true }), { status: 200 });
     } catch (_err: unknown) {
-      logger({ level: "error", service: "Worker_Execution", message: "Failed to initialize background task." });
+      console.error(`[Error] [Worker_Execution] Failed to initialize background task.`);
       return new Response(
         JSON.stringify({ success: false, error: "Internal initialization error" }),
         { status: 500 },

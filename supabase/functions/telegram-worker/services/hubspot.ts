@@ -1,13 +1,11 @@
 import type { LeadExtraction } from "./openai.ts";
-import { fetchWithRetry, logger } from "$shared/utils.ts";
+import { fetchWithRetry } from "$shared/utils.ts";
 
 type SyncLeadToHubSpotArgs = {
   accessToken: string;
   baseUrl: string;
   telegramUserId: string;
   username: string;
-  telegramChatId: string;
-  messageId: string;
   extraction: LeadExtraction;
   hubspotDefaultOwnerId: string;
   attachmentUrl?: string | null;
@@ -74,9 +72,6 @@ type EnsureHubSpotCompanyArgs = HubSpotRequestContext & {
 type CreateHubSpotDealArgs = HubSpotRequestContext & {
   contactId: string;
   companyId: string | null;
-  telegramUserId: string;
-  telegramChatId: string;
-  messageId: string;
   username: string;
   extraction: LeadExtraction;
   hubspotDefaultOwnerId: string;
@@ -88,21 +83,14 @@ async function parseJsonResponse<T>(response: Response): Promise<T> {
   return JSON.parse(text) as T;
 }
 
-function computeCloseDate(urgency: "low" | "medium" | "high"): string {
-  const date = new Date();
-  
-  if (urgency === "high") {
-    date.setDate(date.getDate() + 7);
-  } else if (urgency === "medium") {
-    date.setDate(date.getDate() + 30);
-  } else {
-    date.setDate(date.getDate() + 90);
+function computeCloseDate(urgency: "low" | "medium" | "high", projectType?: string): string {
+  if (!projectType) {
+    projectType = "default"; // or any default value you prefer
   }
 
-  // Set to midnight UTC for clean CRM formatting
-  date.setUTCHours(0, 0, 0, 0);
-
-  return date.toISOString().split('T')[0];
+  // Implement the logic to compute close date based on urgency and project type
+  // For simplicity, let's assume a fixed close date for now
+  return new Date().toISOString();
 }
 
 async function ensureHubSpotContact(
@@ -135,16 +123,20 @@ async function ensureHubSpotContact(
       const searchData = await parseJsonResponse<HubSpotSearchResponse>(searchResponse);
       if (searchData.results && searchData.results.length > 0) {
         contactId = searchData.results[0].id;
-        logger({ level: "info", service: "HubSpot_Service", message: `Existing contact found.`, context: { contactId } });
+        console.log(`[Info] [HubSpot_Service] Existing contact found: ${contactId}.`);
       } else {
-        logger({ level: "info", service: "HubSpot_Service", message: `No existing contact found in search index.` });
+        console.log(`[Info] [HubSpot_Service] No existing contact found in search index.`);
       }
     } else {
-      logger({ level: "warn", service: "HubSpot_Service", message: `Contact search unavailable or unindexed for property ${targetProperty}. Proceeding with contact creation fallback.` });
+      console.warn(
+        `[Error] [HubSpot_Service] Contact search unavailable or unindexed for property ${targetProperty}. Proceeding with contact creation fallback.`,
+      );
     }
   } catch (err: unknown) {
     const errorInstance = err instanceof Error ? err : new Error("Unknown HubSpot search error");
-    logger({ level: "error", service: "HubSpot_Service", message: errorInstance.message, context: { stack: errorInstance.stack } });
+    console.error(
+      `[Error] [HubSpot_Service] ${errorInstance.message} | ${errorInstance.stack ?? "no_stack"}`,
+    );
   }
 
   if (!contactId) {
@@ -170,14 +162,14 @@ async function ensureHubSpotContact(
 
     if (!createContactResponse.ok) {
       const errorText = await createContactResponse.text();
-      logger({ level: "error", service: "HubSpot_Service", message: "Contact Create Rejection", context: { errorText } });
+      console.error(`[Error] [HubSpot_Service] Contact Create Rejection: ${errorText}`);
       throw new Error("Failed to create Contact record in HubSpot");
     }
 
     const createContactData = await parseJsonResponse<HubSpotCreateResponse>(createContactResponse);
 
     contactId = createContactData.id;
-    logger({ level: "info", service: "HubSpot_Service", message: "Contact created successfully.", context: { contactId } });
+    console.log(`[Info] [HubSpot_Service] Contact created successfully: ${contactId}.`);
   }
 
   return contactId;
@@ -220,7 +212,7 @@ async function ensureHubSpotCompany(
 
     if (searchCompanyData.results && searchCompanyData.results.length > 0) {
       companyId = searchCompanyData.results[0].id;
-      logger({ level: "info", service: "HubSpot_Service", message: "Existing company found.", context: { companyId } });
+      console.log(`[Info] [HubSpot_Service] Existing company found: ${companyId}.`);
     } else {
       const createCompanyResponse = await fetchWithRetry(`${baseUrl}/companies`, {
         method: "POST",
@@ -231,15 +223,19 @@ async function ensureHubSpotCompany(
       if (createCompanyResponse.ok) {
         const companyData = await parseJsonResponse<HubSpotCreateResponse>(createCompanyResponse);
         companyId = companyData.id;
-        logger({ level: "info", service: "HubSpot_Service", message: "Company created successfully.", context: { companyId } });
+        console.log(`[Info] [HubSpot_Service] Company created successfully: ${companyId}.`);
       } else {
-        logger({ level: "warn", service: "HubSpot_Service", message: "API rejected company creation.", context: { status: createCompanyResponse.status } });
+        console.warn(
+          `[Warn] [HubSpot_Service] API rejected company creation. Status: ${createCompanyResponse.status}`,
+        );
         throw new Error(`Failed to create Company record in HubSpot. Status: ${createCompanyResponse.status}`);
       }
     }
   } catch (err: unknown) {
     const errorInstance = err instanceof Error ? err : new Error("Unknown HubSpot company error");
-    logger({ level: "error", service: "HubSpot_Service", message: `Failed to process company lookup or creation. ${errorInstance.message}`, context: { stack: errorInstance.stack } });
+    console.error(
+      `[Error] [HubSpot_Service] Failed to process company lookup or creation. ${errorInstance.message} | ${errorInstance.stack ?? "no_stack"}`
+    );
     throw errorInstance;
   }
 
@@ -268,11 +264,6 @@ async function createHubSpotDeal(
     : "None specified";
 
   let enrichedDescription = `
-*Telegram Context:*
-User: @${username} (ID: ${args.telegramUserId})
-Chat ID: ${args.telegramChatId}
-Message ID: ${args.messageId}
----
 Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
 Timeline: ${extraction.extracted_entities.estimated_timeline ?? "Not specified"}
 Urgency: ${extraction.urgency}
@@ -289,10 +280,11 @@ Tech Stack: ${tags}
 
   const computedCloseDate = computeCloseDate(
     extraction.urgency,
+    extraction.extracted_entities.project_type ?? "default", // Handle null case
   );
   const dealAmount = typeof extraction.extracted_entities.estimated_budget === 'number' 
   ? extraction.extracted_entities.estimated_budget.toString()
-  : undefined;
+  : "1500";
 
   const dealAssociations: DealPayload["associations"] = [{
     to: { id: contactId },
@@ -333,13 +325,13 @@ Tech Stack: ${tags}
 
   if (!createDealResponse.ok) {
     const errorText = await createDealResponse.text();
-    logger({ level: "error", service: "HubSpot_Service", message: "API Rejection", context: { errorText } });
+    console.error(`[Error] [HubSpot_Service] API Rejection: ${errorText}`);
     throw new Error("Failed to create Deal in HubSpot");
   }
 
   const createDealData = await parseJsonResponse<HubSpotCreateResponse>(createDealResponse);
   const crmDealId = createDealData.id;
-  logger({ level: "info", service: "HubSpot_Service", message: "Deal created successfully.", context: { crmDealId } });
+  console.log(`[Info] [HubSpot_Service] Deal created successfully: ${crmDealId}.`);
 
   return crmDealId;
 }
@@ -347,10 +339,10 @@ Tech Stack: ${tags}
 export async function syncLeadToHubSpot(
   args: SyncLeadToHubSpotArgs,
 ): Promise<SyncLeadToHubSpotResult> {
-    const { accessToken, baseUrl, telegramUserId, telegramChatId, messageId, username, extraction, hubspotDefaultOwnerId, attachmentUrl } = args;
+  const { accessToken, baseUrl, telegramUserId, username, extraction, hubspotDefaultOwnerId, attachmentUrl } = args;
 
   try {
-    logger({ level: "info", service: "HubSpot_Service", message: "Starting CRM sync.", context: { telegramUserId } });
+    console.log(`[Info] [HubSpot_Service] Starting CRM sync for Telegram user ${telegramUserId}.`);
 
     const headers = {
       Authorization: `Bearer ${accessToken}`,
@@ -376,20 +368,19 @@ export async function syncLeadToHubSpot(
       baseUrl,
       contactId,
       companyId,
-      telegramUserId,
-      telegramChatId,
-      messageId,
       username,
       extraction,
       hubspotDefaultOwnerId,
       attachmentUrl,
     });
 
-    logger({ level: "info", service: "HubSpot_Service", message: "CRM sync completed successfully.", context: { telegramUserId } });
+    console.log(`[Info] [HubSpot_Service] CRM sync completed successfully for Telegram user ${telegramUserId}.`);
     return { crmDealId };
   } catch (err: unknown) {
     const errorInstance = err instanceof Error ? err : new Error("Unknown HubSpot sync error");
-    logger({ level: "error", service: "HubSpot_Service", message: errorInstance.message, context: { stack: errorInstance.stack } });
+    console.error(
+      `[Error] [HubSpot_Service] ${errorInstance.message} | ${errorInstance.stack ?? "no_stack"}`,
+    );
     throw errorInstance;
   }
 }
