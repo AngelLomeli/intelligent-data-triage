@@ -1,5 +1,4 @@
 import "@supabase/functions-js/edge-runtime.d.ts";
-import { createClient } from "@supabase/supabase-js";
 import type { Database, TablesInsert } from "$shared/database.types.ts"
 import {
   type TelegramMessage,
@@ -8,29 +7,19 @@ import {
   hasRequiredTelegramFields,
   getTelegramFileId,
 } from "./services/telegram.ts";
-import { DB_TIMEOUT_ERROR, PG_UNIQUE_VIOLATION, withTimeout, logger } from "$shared/utils.ts";
+import { DB_TIMEOUT_ERROR, PG_UNIQUE_VIOLATION, withTimeout, logger, getSupabaseAdmin } from "$shared/utils.ts";
 import JSONBig from "json-bigint";
 
 const DB_TIMEOUT_MS = 4000;
 const MAX_PAYLOAD_SIZE_BYTES = 5 * 1024 * 1024;
 const JSONBigSafe = JSONBig({ storeAsString: true });
-let supabaseAdminInstance: ReturnType<typeof createClient<Database>> | null = null;
 
-function getSupabaseAdmin() {
-  if (!supabaseAdminInstance) {
-    const url = Deno.env.get("SUPABASE_URL");
-    const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-    
-    if (url && key) {
-      supabaseAdminInstance = createClient<Database>(url, key);
-    }
-  }
-  return supabaseAdminInstance;
-}
 
 type AppConfig = {
   environment: string;
   telegramBotWebhookSecret: string;
+  supabaseUrl: string;
+  supabaseServiceRoleKey: string;
 };
 
 type InsertLeadIdResult = {
@@ -41,10 +30,14 @@ type InsertLeadIdResult = {
 function getConfig(): AppConfig {
   const environment = Deno.env.get("ENVIRONMENT") ?? "development";
   const telegramBotWebhookSecret = Deno.env.get("TELEGRAM_BOT_WEBHOOK_SECRET") ?? "";
+  const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
+  const supabaseServiceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 
   return {
     environment,
     telegramBotWebhookSecret,
+    supabaseUrl,
+    supabaseServiceRoleKey,
   };
 }
 
@@ -120,15 +113,19 @@ export default {
     const telegram_file_id = getTelegramFileId(message);
 
     if (telegram_file_id) {
-      raw_message = `[MEDIA ATTACHED] ${raw_message}`;
+      if (message.document?.file_name) {
+        raw_message = `[MEDIA ATTACHED: ${message.document.file_name}] ${raw_message}`.trim();
+      } else {
+        raw_message = `[MEDIA ATTACHED] ${raw_message}`.trim();
+      }
     }
 
     try {
-      const supabaseAdmin = getSupabaseAdmin();
-      if (!supabaseAdmin) {
+      if (!config.supabaseUrl || !config.supabaseServiceRoleKey) {
         logger({ level: "error", service: "TelegramTriage_Config", message: "Missing Supabase environment variables." });
         return new Response(JSON.stringify({ error: "Internal Server Error" }), { status: 500 });
       }
+      const supabaseAdmin = getSupabaseAdmin(config.supabaseUrl, config.supabaseServiceRoleKey);
 
       logger({ level: "info", service: "TelegramTriage_Database", message: `Inserting record into DB for user ${username}` });
 

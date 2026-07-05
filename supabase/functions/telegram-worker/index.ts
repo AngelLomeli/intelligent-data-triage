@@ -1,32 +1,17 @@
 import "@supabase/functions-js/edge-runtime.d.ts";
-import {
-  createClient,
-  type SupabaseClient
-} from "@supabase/supabase-js";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database, TablesUpdate } from "$shared/database.types.ts";
 import {
   type LeadExtraction,
   extractLeadQualification,
 } from "./services/openai.ts";
 import { syncLeadToHubSpot } from "./services/hubspot.ts";
-import { DB_TIMEOUT_ERROR, withTimeout, logger } from "$shared/utils.ts";
+import { DB_TIMEOUT_ERROR, withTimeout, logger, getSupabaseAdmin } from "$shared/utils.ts";
 
 const MAX_BATCH_SIZE = 5;
 const TEN_YEARS_IN_SECONDS = 315360000;
 
-let supabaseAdminInstance: ReturnType<typeof createClient<Database>> | null = null;
 
-function getSupabaseAdmin() {
-  if (!supabaseAdminInstance) {
-    const url = Deno.env.get("SUPABASE_URL");
-    const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-    
-    if (url && key) {
-      supabaseAdminInstance = createClient<Database>(url, key);
-    }
-  }
-  return supabaseAdminInstance;
-}
 
 type AppConfig = {
   environment: string;
@@ -37,6 +22,8 @@ type AppConfig = {
   hubspotDefaultOwnerId: string;
   telegramBotToken: string;
   workerTimeoutMs: number;
+  supabaseUrl: string;
+  supabaseServiceRoleKey: string;
 };
 
 type LeadMeta = {
@@ -63,6 +50,8 @@ function getConfig(): AppConfig {
   const hubspotDefaultOwnerId = Deno.env.get("HUBSPOT_DEFAULT_OWNER_ID") ?? "";
   const telegramBotToken = Deno.env.get("TELEGRAM_BOT_TOKEN") ?? "";
   const workerTimeoutMs = Number(Deno.env.get("WORKER_TIMEOUT_MS")) || 25000;
+  const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
+  const supabaseServiceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 
   return {
     environment,
@@ -73,6 +62,8 @@ function getConfig(): AppConfig {
     hubspotDefaultOwnerId: hubspotDefaultOwnerId,
     telegramBotToken,
     workerTimeoutMs,
+    supabaseUrl,
+    supabaseServiceRoleKey,
   };
 }
 
@@ -260,11 +251,11 @@ export default {
       return new Response(JSON.stringify({ message: "Ignored non-wakeup event" }), { status: 200 });
     }
 
-    const supabaseAdmin = getSupabaseAdmin();
-    if (!supabaseAdmin) {
+    if (!config.supabaseUrl || !config.supabaseServiceRoleKey) {
       logger({ level: "error", service: "Worker_Config", message: "Missing Supabase environment variables." });
       return new Response(JSON.stringify({ error: "Internal Server Error" }), { status: 500 });
     }
+    const supabaseAdmin = getSupabaseAdmin(config.supabaseUrl, config.supabaseServiceRoleKey);
 
     try {
       EdgeRuntime.waitUntil(

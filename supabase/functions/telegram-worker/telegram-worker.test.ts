@@ -14,7 +14,6 @@ function setupWorkerEnvironment() {
   };
 
   const LOCAL_DB_URL = "http://127.0.0.1:54321";
-  // const LOCAL_SERVICE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.mock-local-key";
   const LOCAL_SERVICE_KEY = Deno.env.get("TEST_SUPABASE_SERVICE_ROLE_KEY");
 
   if (!LOCAL_SERVICE_KEY) {
@@ -116,8 +115,8 @@ Deno.test("Worker Router - Processes Lead, Hits APIs, and Updates DB", async ():
         if (diffDays < 6 || diffDays > 8) {
           throw new Error(`[Strict Mock Violation] Expected closedate ~7 days out for high urgency, got ${diffDays}`);
         }
-        if (!closeDateStr.endsWith("T00:00:00.000Z")) {
-          throw new Error(`[Strict Mock Violation] Expected closedate to be at midnight UTC, got ${closeDateStr}`);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(closeDateStr)) {
+          throw new Error(`[Strict Mock Violation] Expected closedate to be YYYY-MM-DD, got ${closeDateStr}`);
         }
       }
       return Promise.resolve(new Response(
@@ -355,8 +354,8 @@ Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> =>
         if (diffDays < 6 || diffDays > 8) {
           throw new Error(`[Strict Mock Violation] Expected closedate ~7 days out for high urgency, got ${diffDays}`);
         }
-        if (!closeDateStr.endsWith("T00:00:00.000Z")) {
-          throw new Error(`[Strict Mock Violation] Expected closedate to be at midnight UTC, got ${closeDateStr}`);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(closeDateStr)) {
+          throw new Error(`[Strict Mock Violation] Expected closedate to be YYYY-MM-DD, got ${closeDateStr}`);
         }
       }
       return Promise.resolve(new Response(

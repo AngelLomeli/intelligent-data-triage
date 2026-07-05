@@ -102,7 +102,7 @@ function computeCloseDate(urgency: "low" | "medium" | "high"): string {
   // Set to midnight UTC for clean CRM formatting
   date.setUTCHours(0, 0, 0, 0);
 
-  return date.toISOString();
+  return date.toISOString().split('T')[0];
 }
 
 async function ensureHubSpotContact(

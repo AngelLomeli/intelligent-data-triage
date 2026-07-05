@@ -51,13 +51,14 @@ export function hasRequiredTelegramFields(
   message: TelegramMessage,
 ): message is TelegramMessage & {
   message_id: string | number;
-  text: string;
   from: { id: string | number; first_name: string; username?: string; last_name?: string };
   chat: { id: string| number };
 } {
   const hasTextOrCaption = typeof message.text === "string" || typeof message.caption === "string";
+  const hasMedia = Array.isArray(message.photo) || typeof message.document === "object";
+  
   return isStringOrNumber(message.message_id) &&
-    hasTextOrCaption &&
+    (hasTextOrCaption || hasMedia) &&
     isStringOrNumber(message.from?.id) &&
     typeof message.from?.first_name === "string" &&
     isStringOrNumber(message.chat?.id);
