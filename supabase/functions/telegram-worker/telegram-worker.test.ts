@@ -107,6 +107,19 @@ Deno.test("Worker Router - Processes Lead, Hits APIs, and Updates DB", async ():
     }
 
     if (url.includes("api.hubapi.com")) {
+      if (url.endsWith("/deals") && init?.body && init.method === "POST") {
+        const payload = JSON.parse(init.body as string);
+        const closeDateStr = payload.properties.closedate;
+        const d = new Date(closeDateStr);
+        const diffDays = (d.getTime() - new Date().getTime()) / (1000 * 3600 * 24);
+        
+        if (diffDays < 6 || diffDays > 8) {
+          throw new Error(`[Strict Mock Violation] Expected closedate ~7 days out for high urgency, got ${diffDays}`);
+        }
+        if (!closeDateStr.endsWith("T00:00:00.000Z")) {
+          throw new Error(`[Strict Mock Violation] Expected closedate to be at midnight UTC, got ${closeDateStr}`);
+        }
+      }
       return Promise.resolve(new Response(
         JSON.stringify({ id: "mock_deal_777" }),
         { status: 200, headers: { "Content-Type": "application/json" }}));
@@ -333,6 +346,19 @@ Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> =>
     
     if (url.includes("api.hubapi.com")) {
       hubspotCalled = true;
+      if (url.endsWith("/deals") && init?.body && init.method === "POST") {
+        const payload = JSON.parse(init.body as string);
+        const closeDateStr = payload.properties.closedate;
+        const d = new Date(closeDateStr);
+        const diffDays = (d.getTime() - new Date().getTime()) / (1000 * 3600 * 24);
+        
+        if (diffDays < 6 || diffDays > 8) {
+          throw new Error(`[Strict Mock Violation] Expected closedate ~7 days out for high urgency, got ${diffDays}`);
+        }
+        if (!closeDateStr.endsWith("T00:00:00.000Z")) {
+          throw new Error(`[Strict Mock Violation] Expected closedate to be at midnight UTC, got ${closeDateStr}`);
+        }
+      }
       return Promise.resolve(new Response(
         JSON.stringify({ id: "mock_deal_cache" }),
         { status: 200, headers: { "Content-Type": "application/json" }}));

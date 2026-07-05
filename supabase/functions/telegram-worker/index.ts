@@ -33,11 +33,14 @@ type AppConfig = {
   hubspotBaseUrl: string;
   hubspotDefaultOwnerId: string;
   telegramBotToken: string;
+  workerTimeoutMs: number;
 };
 
 type LeadMeta = {
   telegramUserId: string;
   username: string;
+  telegramChatId: string;
+  messageId: string;
   telegramFileId: string | null;
   extractedEntities: Record<string, unknown> | null;
   attachmentUrl: string | null;
@@ -56,6 +59,7 @@ function getConfig(): AppConfig {
   const hubspotAccessToken = Deno.env.get("HUBSPOT_ACCESS_TOKEN") ?? "";
   const hubspotDefaultOwnerId = Deno.env.get("HUBSPOT_DEFAULT_OWNER_ID") ?? "";
   const telegramBotToken = Deno.env.get("TELEGRAM_BOT_TOKEN") ?? "";
+  const workerTimeoutMs = Number(Deno.env.get("WORKER_TIMEOUT_MS")) || 25000;
 
   return {
     environment,
@@ -65,6 +69,7 @@ function getConfig(): AppConfig {
     hubspotBaseUrl: "https://api.hubapi.com/crm/objects/2026-03",
     hubspotDefaultOwnerId: hubspotDefaultOwnerId,
     telegramBotToken,
+    workerTimeoutMs,
   };
 }
 
@@ -171,8 +176,9 @@ async function processAndEnrichLead(
             attachmentUrl = signedUrlData.signedUrl;
 
             // Rewrite the internal docker network URL to localhost for Safari testing
-            // This string will only ever be present in local development, so it is safe to run unconditionally.
-            attachmentUrl = attachmentUrl.replace("http://kong:8000", "http://127.0.0.1:54321");
+            if (config.environment === "development") {
+              attachmentUrl = attachmentUrl.replace("http://kong:8000", "http://127.0.0.1:54321");
+            }
           }
         } catch (err) {
            console.warn(`[Warn] [TelegramTriage_Worker] Failed to process attachment: ${err}`);
@@ -186,8 +192,10 @@ async function processAndEnrichLead(
           accessToken: config.hubspotAccessToken,
           baseUrl: config.hubspotBaseUrl,
           telegramUserId: meta.telegramUserId,
-          hubspotDefaultOwnerId: config.hubspotDefaultOwnerId,
           username: meta.username,
+          telegramChatId: meta.telegramChatId,
+          messageId: meta.messageId,
+          hubspotDefaultOwnerId: config.hubspotDefaultOwnerId,
           extraction,
           attachmentUrl,
         });
@@ -272,7 +280,6 @@ export default {
 
             console.log(`[Info] Claimed ${leads.length} leads. Beginning batch processing.`);
 
-            const WORKER_TIMEOUT_MS = Number(Deno.env.get("WORKER_TIMEOUT_MS")) || 25000;
             await Promise.allSettled(
               leads.map(async (lead) => {
                 try {
@@ -284,13 +291,15 @@ export default {
                       { 
                         telegramUserId: lead.telegram_user_id, 
                         username: lead.username ?? `unknown_user_${lead.telegram_user_id}`,
+                        telegramChatId: lead.telegram_chat_id,
+                        messageId: lead.message_id,
                         telegramFileId: lead.telegram_file_id,
                         extractedEntities: lead.extracted_entities as Record<string, unknown> | null,
                         attachmentUrl: lead.attachment_url
                       },
                       config,
                     ),
-                    WORKER_TIMEOUT_MS
+                    config.workerTimeoutMs
                   );
                 } catch (err: unknown) {
                   const isTimeout = err instanceof Error && err.message === DB_TIMEOUT_ERROR;
