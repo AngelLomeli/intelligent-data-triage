@@ -6,12 +6,10 @@ import {
   extractLeadQualification,
 } from "./services/openai.ts";
 import { syncLeadToHubSpot } from "./services/hubspot.ts";
+import { processAttachment } from "./services/attachments.ts";
 import { DB_TIMEOUT_ERROR, withTimeout, logger, getSupabaseAdmin } from "$shared/utils.ts";
 
 const MAX_BATCH_SIZE = 5;
-const TEN_YEARS_IN_SECONDS = 315360000;
-
-
 
 type AppConfig = {
   environment: string;
@@ -134,51 +132,15 @@ async function processAndEnrichLead(
     let attachmentUrl: string | undefined = meta.attachmentUrl ?? undefined;
 
     if (intentAction === "synced" && meta.telegramFileId && !attachmentUrl) {
-      if (!config.telegramBotToken) {
-        logger({ level: "warn", service: "TelegramTriage_Worker", message: `Skipping attachment ${meta.telegramFileId} because TELEGRAM_BOT_TOKEN is missing from the environment.` });
-      } else {
-        try {
-          logger({ level: "info", service: "TelegramTriage_Worker", message: `Processing attachment ${meta.telegramFileId}` });
-          const getFileRes = await fetch(`https://api.telegram.org/bot${config.telegramBotToken}/getFile?file_id=${meta.telegramFileId}`);
-          const getFileData = await getFileRes.json();
-
-          if (getFileData.ok && getFileData.result.file_path) {
-            const filePath = getFileData.result.file_path;
-            const downloadRes = await fetch(`https://api.telegram.org/file/bot${config.telegramBotToken}/${filePath}`);
-            
-            if (!downloadRes.body) {
-              throw new Error("Failed to open stream from Telegram");
-            }
-            
-            const storagePath = `${rowId}/${filePath.split('/').pop()}`;
-            const { error: uploadError } = await supabaseAdmin
-              .storage
-              .from('lead_attachments')
-              .upload(storagePath, downloadRes.body, {
-                contentType: downloadRes.headers.get('content-type') || 'application/octet-stream',
-                upsert: true,
-                duplex: 'half'
-              });
-
-            if (uploadError) throw uploadError;
-
-            const { data: signedUrlData, error: signedUrlError } = await supabaseAdmin
-              .storage
-              .from('lead_attachments')
-              .createSignedUrl(storagePath, TEN_YEARS_IN_SECONDS);
-
-            if (signedUrlError) throw signedUrlError;
-            
-            attachmentUrl = signedUrlData.signedUrl;
-
-            // Rewrite the internal docker network URL to localhost for Safari testing
-            if (config.environment === "development") {
-              attachmentUrl = attachmentUrl.replace("http://kong:8000", "http://127.0.0.1:54321");
-            }
-          }
-        } catch (err) {
-           logger({ level: "warn", service: "TelegramTriage_Worker", message: `Failed to process attachment: ${err}` });
-        }
+      const processedUrl = await processAttachment({
+        supabaseAdmin,
+        telegramFileId: meta.telegramFileId,
+        telegramBotToken: config.telegramBotToken,
+        rowId,
+        environment: config.environment,
+      });
+      if (processedUrl) {
+        attachmentUrl = processedUrl;
       }
     }
 

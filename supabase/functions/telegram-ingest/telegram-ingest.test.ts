@@ -163,3 +163,71 @@ Deno.test("Ingest Router - Correctly parses 32-bit IDs", async (): Promise<void>
     teardown(); // 2. Guarantee the environment is scrubbed clean
   }
 });
+
+Deno.test("Ingest Router - Ignores Edited Messages", async (): Promise<void> => {
+  const originalSecret = Deno.env.get("TELEGRAM_BOT_WEBHOOK_SECRET");
+  Deno.env.set("TELEGRAM_BOT_WEBHOOK_SECRET", "expected-test-secret");
+
+  const rawPayload = `{"edited_message": {"message_id": 101, "text": "Test", "from": {"id": 123, "first_name": "TestUser"}, "chat": {"id": 12345}, "date": 1700000000}}`;
+
+  const request = new Request("http://localhost/telegram-ingest", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-telegram-bot-api-secret-token": "expected-test-secret",
+    },
+    body: rawPayload,
+  });
+
+  try {
+    const response = await AppRouter.fetch(request);
+    assertEquals(response.status, 200);
+    const data = await response.json();
+    assertEquals(data.note, "Ignored non-text or edited event");
+  } finally {
+    if (originalSecret) Deno.env.set("TELEGRAM_BOT_WEBHOOK_SECRET", originalSecret);
+    else Deno.env.delete("TELEGRAM_BOT_WEBHOOK_SECRET");
+  }
+});
+
+Deno.test("Ingest Router - Idempotency (Unique Constraint)", async (): Promise<void> => {
+  const teardown = setupTestEnvironment();
+
+  const rawPayload = `{"message": {"message_id": 101, "text": "Test", "from": {"id": 123, "first_name": "TestUser"}, "chat": {"id": 12345}, "date": 1700000000}}`;
+
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+
+    if (url.includes("/rest/v1/telegram_leads")) {
+      // Simulate Postgres unique constraint violation
+      return Promise.resolve(new Response(JSON.stringify({ code: "23505", message: "duplicate key value violates unique constraint" }), { 
+        status: 409,
+        headers: { "Content-Type": "application/json" } 
+      }));
+    }
+
+    return originalFetch(input, init);
+  };
+
+  try {
+    const request = new Request("http://localhost/telegram-ingest", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-telegram-bot-api-secret-token": "expected-test-secret",
+      },
+      body: rawPayload,
+    });
+
+    const response = await AppRouter.fetch(request);
+    assertEquals(response.status, 200);
+    const data = await response.json();
+    assertEquals(data.note, "Duplicate accepted");
+    
+  } finally {
+    globalThis.fetch = originalFetch;
+    teardown();
+  }
+});
