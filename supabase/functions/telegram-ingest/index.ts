@@ -8,10 +8,11 @@ import {
   hasRequiredTelegramFields,
   getTelegramFileId,
 } from "./services/telegram.ts";
-import { DB_TIMEOUT_ERROR, withTimeout } from "$shared/utils.ts";
+import { DB_TIMEOUT_ERROR, PG_UNIQUE_VIOLATION, withTimeout, logger } from "$shared/utils.ts";
 import JSONBig from "json-bigint";
 
 const DB_TIMEOUT_MS = 4000;
+const MAX_PAYLOAD_SIZE_BYTES = 5 * 1024 * 1024;
 const JSONBigSafe = JSONBig({ storeAsString: true });
 let supabaseAdminInstance: ReturnType<typeof createClient<Database>> | null = null;
 
@@ -29,7 +30,7 @@ function getSupabaseAdmin() {
 
 type AppConfig = {
   environment: string;
-  telegramWebhookSecret: string;
+  telegramBotWebhookSecret: string;
 };
 
 type InsertLeadIdResult = {
@@ -39,11 +40,11 @@ type InsertLeadIdResult = {
 
 function getConfig(): AppConfig {
   const environment = Deno.env.get("ENVIRONMENT") ?? "development";
-  const telegramWebhookSecret = Deno.env.get("TELEGRAM_WEBHOOK_SECRET") ?? "";
+  const telegramBotWebhookSecret = Deno.env.get("TELEGRAM_BOT_WEBHOOK_SECRET") ?? "";
 
   return {
     environment,
-    telegramWebhookSecret,
+    telegramBotWebhookSecret,
   };
 }
 
@@ -73,19 +74,19 @@ function getTelegramMessage(payload: TelegramWebhookPayload): TelegramMessage | 
 
 export default {
   async fetch(req: Request) {
-    console.info("", "Telegram webhook request received.");
+    logger({ level: "info", service: "TelegramTriage_Ingest", message: "Telegram webhook request received." });
     
     const config = getConfig();
     const incomingToken = getIncomingWebhookToken(req, config.environment);
 
-    if (!incomingToken || incomingToken !== config.telegramWebhookSecret) {
-      console.warn(`[Error] [TelegramTriage_Auth] Unauthorized webhook attempt rejected.`);
+    if (!incomingToken || incomingToken !== config.telegramBotWebhookSecret) {
+      logger({ level: "warn", service: "TelegramTriage_Auth", message: "Unauthorized webhook attempt rejected." });
       return new Response(JSON.stringify({ error: "Access Denied" }), { status: 401 });
     }
 
     const contentLength = Number(req.headers.get("content-length") || 0);
-    if (contentLength > 5 * 1024 * 1024) {
-      console.warn(`[Warn] [TelegramTriage_Request] Payload rejected: Exceeded 5MB limit.`);
+    if (contentLength > MAX_PAYLOAD_SIZE_BYTES) {
+      logger({ level: "warn", service: "TelegramTriage_Request", message: "Payload rejected: Exceeded limit." });
       return new Response(JSON.stringify({ error: "Payload too large" }), { status: 413 });
     }
 
@@ -96,7 +97,7 @@ export default {
       payload = JSONBigSafe.parse(rawText);
     } catch (err: unknown) {
       const errorInstance = err instanceof Error ? err : new Error("Unknown payload parse error");
-      console.error(`[Error] [TelegramTriage_Request] ${errorInstance.message}`);
+      logger({ level: "error", service: "TelegramTriage_Request", message: errorInstance.message, context: { stack: errorInstance.stack } });
       return new Response(JSON.stringify({ error: "Malformed payload" }), { status: 400 });
     }
 
@@ -107,7 +108,7 @@ export default {
     }
 
     if (!hasRequiredTelegramFields(message)) {
-      console.error(`[Error] [TelegramTriage_Request] Missing required Telegram message fields.`);
+      logger({ level: "error", service: "TelegramTriage_Request", message: "Missing required Telegram message fields." });
       return new Response(JSON.stringify({ error: "Malformed payload" }), { status: 400 });
     }
 
@@ -119,17 +120,21 @@ export default {
     const telegram_file_id = getTelegramFileId(message);
 
     if (telegram_file_id) {
-      raw_message = `[MEDIA ATTACHED] ${raw_message}`;
+      if (message.document?.file_name) {
+        raw_message = `[MEDIA ATTACHED: ${message.document.file_name}] ${raw_message}`.trim();
+      } else {
+        raw_message = `[MEDIA ATTACHED] ${raw_message}`.trim();
+      }
     }
 
     try {
       const supabaseAdmin = getSupabaseAdmin();
       if (!supabaseAdmin) {
-        console.error(`[Error] [TelegramTriage_Config] Missing Supabase environment variables.`);
+        logger({ level: "error", service: "TelegramTriage_Config", message: "Missing Supabase environment variables." });
         return new Response(JSON.stringify({ error: "Internal Server Error" }), { status: 500 });
       }
 
-      console.info(`[Info] Inserting record into DB for user ${username}`);
+      logger({ level: "info", service: "TelegramTriage_Database", message: `Inserting record into DB for user ${username}` });
 
       const insertPayload: TablesInsert<"telegram_leads"> = {
         telegram_user_id,
@@ -150,27 +155,31 @@ export default {
       const { data, error } = await withTimeout(insertOperation, DB_TIMEOUT_MS) as InsertLeadIdResult;
 
       if (error) {
-        console.error(error);
+        if (typeof error === 'object' && error !== null && 'code' in error && (error as Record<string, unknown>).code === PG_UNIQUE_VIOLATION) {
+          logger({ level: "info", service: "TelegramTriage_Database", message: `Idempotency hit: Lead already exists for ${username}. Acknowledging retry.` });
+          return new Response(JSON.stringify({ success: true, note: "Duplicate accepted" }), { status: 200 });
+        }
+
         const errorInstance = error instanceof Error ? error : new Error("Unknown database insert error");
-        console.error(`[Error] [TelegramTriage_Database] ${errorInstance.message}`);
+        logger({ level: "error", service: "TelegramTriage_Database", message: errorInstance.message, context: { error } });
         return new Response(JSON.stringify({ success: false, error: "Write failed" }), { status: 503 });
       }
 
       if (!data?.id) {
-        console.error(`[Error] [TelegramTriage_Database] Insert completed without row id.`);
+        logger({ level: "error", service: "TelegramTriage_Database", message: "Insert completed without row id." });
         return new Response(JSON.stringify({ success: false, error: "Write failed" }), { status: 500 });
       }
 
-      console.log(`[Info] [TelegramTriage_Database] Lead persisted for ${username}. Row ID: ${data.id}.`);
+      logger({ level: "info", service: "TelegramTriage_Database", message: `Lead persisted for ${username}`, context: { rowId: data.id } });
       return new Response(JSON.stringify({ success: true }), { status: 200 });
 
     } catch (err: unknown) {
       const errorInstance = err instanceof Error ? err : new Error("Unknown persistence failure");
 
       if (errorInstance.message === DB_TIMEOUT_ERROR) {
-        console.error(`[Error] [TelegramTriage_Database] Database operation timed out to protect webhook lifecycle.`);
+        logger({ level: "error", service: "TelegramTriage_Database", message: "Database operation timed out to protect webhook lifecycle." });
       } else {
-        console.error(`[Error] [TelegramTriage_Database] ${errorInstance.message}`);
+        logger({ level: "error", service: "TelegramTriage_Database", message: errorInstance.message, context: { stack: errorInstance.stack } });
       }
 
       return new Response(JSON.stringify({ success: false, error: "Internal processing error" }), { status: 503 });

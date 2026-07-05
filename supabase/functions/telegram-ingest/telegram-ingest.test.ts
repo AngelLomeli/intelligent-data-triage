@@ -2,11 +2,11 @@ import { assertEquals } from "@std/assert";
 import AppRouter from "./index.ts"; 
 
 function setupTestEnvironment() {
-  const originalSecret = Deno.env.get("TELEGRAM_WEBHOOK_SECRET");
+  const originalSecret = Deno.env.get("TELEGRAM_BOT_WEBHOOK_SECRET");
   const originalUrl = Deno.env.get("SUPABASE_URL");
   const originalServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
 
-  Deno.env.set("TELEGRAM_WEBHOOK_SECRET", "expected-test-secret");
+  Deno.env.set("TELEGRAM_BOT_WEBHOOK_SECRET", "expected-test-secret");
   Deno.env.set("SUPABASE_URL", "https://mock-project.supabase.co");
   Deno.env.set("SUPABASE_SERVICE_ROLE_KEY", "mock-service-role-key");
 
@@ -14,8 +14,8 @@ function setupTestEnvironment() {
 
   return function teardown() {
     globalThis.fetch = originalFetch;
-    if (originalSecret) Deno.env.set("TELEGRAM_WEBHOOK_SECRET", originalSecret);
-    else Deno.env.delete("TELEGRAM_WEBHOOK_SECRET");
+    if (originalSecret) Deno.env.set("TELEGRAM_BOT_WEBHOOK_SECRET", originalSecret);
+    else Deno.env.delete("TELEGRAM_BOT_WEBHOOK_SECRET");
     
     if (originalUrl) Deno.env.set("SUPABASE_URL", originalUrl);
     else Deno.env.delete("SUPABASE_URL");
@@ -26,8 +26,8 @@ function setupTestEnvironment() {
 }
 
 Deno.test("Ingest Router - Rejects Unauthorized Webhook", async (): Promise<void> => {
-  const originalSecret = Deno.env.get("TELEGRAM_WEBHOOK_SECRET");
-  Deno.env.set("TELEGRAM_WEBHOOK_SECRET", "expected-test-secret");
+  const originalSecret = Deno.env.get("TELEGRAM_BOT_WEBHOOK_SECRET");
+  Deno.env.set("TELEGRAM_BOT_WEBHOOK_SECRET", "expected-test-secret");
 
   const request = new Request("http://localhost/telegram-ingest", {
     method: "POST",
@@ -42,15 +42,15 @@ Deno.test("Ingest Router - Rejects Unauthorized Webhook", async (): Promise<void
     const response = await AppRouter.fetch(request);
     assertEquals(response.status, 401);
   } finally {
-    if (originalSecret) Deno.env.set("TELEGRAM_WEBHOOK_SECRET", originalSecret);
-    else Deno.env.delete("TELEGRAM_WEBHOOK_SECRET");
+    if (originalSecret) Deno.env.set("TELEGRAM_BOT_WEBHOOK_SECRET", originalSecret);
+    else Deno.env.delete("TELEGRAM_BOT_WEBHOOK_SECRET");
   }
 });
 
 // --- Boundary 2: The Memory Perimeter ---
 Deno.test("Ingest Router - Rejects Bloated Payloads", async (): Promise<void> => {
-  const originalSecret = Deno.env.get("TELEGRAM_WEBHOOK_SECRET");
-  Deno.env.set("TELEGRAM_WEBHOOK_SECRET", "expected-test-secret");
+  const originalSecret = Deno.env.get("TELEGRAM_BOT_WEBHOOK_SECRET");
+  Deno.env.set("TELEGRAM_BOT_WEBHOOK_SECRET", "expected-test-secret");
 
   const request = new Request("http://localhost/telegram-ingest", {
     method: "POST",
@@ -66,8 +66,8 @@ Deno.test("Ingest Router - Rejects Bloated Payloads", async (): Promise<void> =>
     const response = await AppRouter.fetch(request);
     assertEquals(response.status, 413);
   } finally {
-    if (originalSecret) Deno.env.set("TELEGRAM_WEBHOOK_SECRET", originalSecret);
-    else Deno.env.delete("TELEGRAM_WEBHOOK_SECRET");
+    if (originalSecret) Deno.env.set("TELEGRAM_BOT_WEBHOOK_SECRET", originalSecret);
+    else Deno.env.delete("TELEGRAM_BOT_WEBHOOK_SECRET");
   }
 });
 

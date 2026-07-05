@@ -1,4 +1,5 @@
 import OpenAI from "openai";
+import { logger } from "$shared/utils.ts";
 
 export type LeadExtraction = {
   triage_category: "sales_lead" | "support_request" | "general_inquiry" | "spam_or_noise";
@@ -24,8 +25,11 @@ export async function extractLeadQualification(
 ): Promise<LeadExtraction> {
   const { apiKey, rawMessage } = args;
 
+  // Save the tokens - after 10k, it's probably classifiable or spam.
+  const message = rawMessage.slice(0, 10000);
+
   try {
-    console.log(`[Info] [OpenAI_Service] Starting structured extraction request.`);
+    logger({ level: "info", service: "OpenAI_Service", message: "Starting structured extraction request." });
 
     const openai = new OpenAI({ apiKey });
 
@@ -44,7 +48,7 @@ CRITICAL INSTRUCTIONS:
       model: "gpt-5.4-mini",
       messages: [
         { role: "system", content: systemPrompt },
-        { role: "user", content: rawMessage },
+        { role: "user", content: message },
       ],
       response_format: {
         type: "json_schema",
@@ -129,14 +133,23 @@ CRITICAL INSTRUCTIONS:
 
     const extraction = JSON.parse(rawContent) as LeadExtraction;
 
-    console.log(`[Info] [OpenAI_Service] Structured extraction completed successfully.`);
+    logger({ level: "info", service: "OpenAI_Service", message: "Structured extraction completed successfully." });
 
     return extraction;
   } catch (err: unknown) {
+    if (err instanceof OpenAI.APIError) {
+      if (err.code === 'content_policy_violation' || err.code === 'context_length_exceeded') {
+        throw new Error(`IGNORE_LEAD: ${err.message}`);
+      }
+    }
+
     const errorInstance = err instanceof Error ? err : new Error("Unknown OpenAI extraction error");
-    console.error(
-      `[Error] [OpenAI_Service] ${errorInstance.message} | ${errorInstance.stack ?? "no_stack"}`,
-    );
+    logger({ 
+      level: "error", 
+      service: "OpenAI_Service", 
+      message: errorInstance.message,
+      context: { stack: errorInstance.stack }
+    });
     throw errorInstance;
   }
 }

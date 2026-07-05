@@ -38,6 +38,7 @@ export type Database = {
         Row: {
           created_at: string
           crm_deal_id: string | null
+          attachment_url: string | null
           extracted_entities: Json | null
           id: string
           intent: string | null
@@ -55,6 +56,7 @@ export type Database = {
         Insert: {
           created_at?: string
           crm_deal_id?: string | null
+          attachment_url?: string | null
           extracted_entities?: Json | null
           id?: string
           intent?: string | null
@@ -72,6 +74,7 @@ export type Database = {
         Update: {
           created_at?: string
           crm_deal_id?: string | null
+          attachment_url?: string | null
           extracted_entities?: Json | null
           id?: string
           intent?: string | null
@@ -98,6 +101,7 @@ export type Database = {
         Returns: {
           created_at: string
           crm_deal_id: string | null
+          attachment_url: string | null
           extracted_entities: Json | null
           id: string
           intent: string | null

@@ -15,10 +15,10 @@ function setupWorkerEnvironment() {
 
   const LOCAL_DB_URL = "http://127.0.0.1:54321";
   // const LOCAL_SERVICE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.mock-local-key";
-  const LOCAL_SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  const LOCAL_SERVICE_KEY = Deno.env.get("TEST_SUPABASE_SERVICE_ROLE_KEY");
 
   if (!LOCAL_SERVICE_KEY) {
-    throw new Error("Missing SUPABASE_SERVICE_ROLE_KEY. Ensure your local .env is loaded during tests.");
+    throw new Error("Missing TEST_SUPABASE_SERVICE_ROLE_KEY. Ensure your local .env is loaded during tests.");
   }
 
   Deno.env.set("INTERNAL_WEBHOOK_SECRET", "secure-internal-token");
@@ -107,6 +107,19 @@ Deno.test("Worker Router - Processes Lead, Hits APIs, and Updates DB", async ():
     }
 
     if (url.includes("api.hubapi.com")) {
+      if (url.endsWith("/deals") && init?.body && init.method === "POST") {
+        const payload = JSON.parse(init.body as string);
+        const closeDateStr = payload.properties.closedate;
+        const d = new Date(closeDateStr);
+        const diffDays = (d.getTime() - new Date().getTime()) / (1000 * 3600 * 24);
+        
+        if (diffDays < 6 || diffDays > 8) {
+          throw new Error(`[Strict Mock Violation] Expected closedate ~7 days out for high urgency, got ${diffDays}`);
+        }
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(closeDateStr)) {
+          throw new Error(`[Strict Mock Violation] Expected closedate to be YYYY-MM-DD, got ${closeDateStr}`);
+        }
+      }
       return Promise.resolve(new Response(
         JSON.stringify({ id: "mock_deal_777" }),
         { status: 200, headers: { "Content-Type": "application/json" }}));
@@ -158,6 +171,261 @@ Deno.test("Worker Router - Processes Lead, Hits APIs, and Updates DB", async ():
     assertEquals(finalRecord?.sync_status, "synced");
     assertEquals(finalRecord?.crm_deal_id, "mock_deal_777");
     assertNotEquals(finalRecord?.extracted_entities, null);
+
+  } finally {
+    if (testRowId) {
+      await testDbClient.from("telegram_leads").delete().eq("id", testRowId);
+    }
+    teardown();
+  }
+});
+
+Deno.test("Worker Router - Circuit Breaker Tripping", async (): Promise<void> => {
+  const { testDbClient, originalFetch, teardown } = setupWorkerEnvironment();
+  Deno.env.set("WORKER_TIMEOUT_MS", "50"); // Fast-forward circuit breaker
+  let testRowId: string | null = null;
+
+  globalThis.fetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+
+    if (url.includes("127.0.0.1:54321") || url.includes("localhost:54321")) {
+      return originalFetch(input, init);
+    }
+    
+    // Simulate a hanging API call that takes longer than WORKER_TIMEOUT_MS
+    return new Promise(r => setTimeout(() => r(new Response()), 200)); 
+  };
+
+  try {
+    const { data: seedData, error: seedError } = await testDbClient
+      .from("telegram_leads")
+      .insert({
+        telegram_user_id: "breaker_test",
+        telegram_chat_id: "99999",
+        message_id: "101",
+        username: "test_client",
+        raw_message: "This will trigger a timeout.",
+        sync_status: "pending"
+      })
+      .select("id")
+      .single();
+      
+    if (seedError) throw seedError;
+    testRowId = seedData.id;
+
+    const request = new Request("http://localhost/telegram-worker", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-internal-webhook-secret": "secure-internal-token",
+      },
+      body: JSON.stringify({ type: "WAKE_UP", table: "telegram_leads", timestamp: new Date().toISOString() }),
+    });
+
+    const response = await WorkerRouter.fetch(request);
+    assertEquals(response.status, 200);
+
+    if (activeBackgroundTask) {
+      await activeBackgroundTask;
+    }
+    const { data: finalRecord, error: fetchError } = await testDbClient
+      .from("telegram_leads")
+      .select("*")
+      .eq("id", testRowId)
+      .single();
+
+    if (fetchError) throw fetchError;
+
+    assertEquals(finalRecord?.sync_status, "failed");
+    assertEquals(finalRecord?.sync_error_log?.includes("timed out"), true);
+
+  } finally {
+    if (testRowId) {
+      await testDbClient.from("telegram_leads").delete().eq("id", testRowId);
+    }
+    teardown();
+  }
+});
+
+Deno.test("Worker Router - Poison Pill Routing", async (): Promise<void> => {
+  const { testDbClient, originalFetch, teardown } = setupWorkerEnvironment();
+  let testRowId: string | null = null;
+
+  globalThis.fetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+
+    if (url.includes("127.0.0.1:54321") || url.includes("localhost:54321")) {
+      return originalFetch(input, init);
+    }
+
+    if (url.includes("api.openai.com")) {
+      // Mock an OpenAI content policy violation
+      return Promise.resolve(new Response(JSON.stringify({
+        error: {
+          message: "The message was filtered due to policy violations.",
+          type: "invalid_request_error",
+          code: "content_policy_violation"
+        }
+      }), { 
+        status: 400,
+        headers: { "Content-Type": "application/json" }
+      }));
+    }
+
+    throw new Error(`[Strict Mock Violation] Unhandled network call to: ${url}`);
+  };
+
+  try {
+    const { data: seedData, error: seedError } = await testDbClient
+      .from("telegram_leads")
+      .insert({
+        telegram_user_id: "poison_test",
+        telegram_chat_id: "99999",
+        message_id: "101",
+        username: "test_client",
+        raw_message: "Toxic message.",
+        sync_status: "pending"
+      })
+      .select("id")
+      .single();
+      
+    if (seedError) throw seedError;
+    testRowId = seedData.id;
+
+    const request = new Request("http://localhost/telegram-worker", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-internal-webhook-secret": "secure-internal-token",
+      },
+      body: JSON.stringify({ type: "WAKE_UP", table: "telegram_leads", timestamp: new Date().toISOString() }),
+    });
+
+    const response = await WorkerRouter.fetch(request);
+    assertEquals(response.status, 200);
+
+    if (activeBackgroundTask) {
+      await activeBackgroundTask;
+    }
+    const { data: finalRecord, error: fetchError } = await testDbClient
+      .from("telegram_leads")
+      .select("*")
+      .eq("id", testRowId)
+      .single();
+
+    if (fetchError) throw fetchError;
+
+    assertEquals(finalRecord?.sync_status, "ignored");
+    assertEquals(finalRecord?.sync_error_log?.includes("IGNORE_LEAD"), true);
+
+  } finally {
+    if (testRowId) {
+      await testDbClient.from("telegram_leads").delete().eq("id", testRowId);
+    }
+    teardown();
+  }
+});
+
+Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> => {
+  const { testDbClient, originalFetch, teardown } = setupWorkerEnvironment();
+  let testRowId: string | null = null;
+  let openaiCalled = false;
+  let hubspotCalled = false;
+
+  globalThis.fetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+
+    if (url.includes("127.0.0.1:54321") || url.includes("localhost:54321")) {
+      return originalFetch(input, init);
+    }
+
+    if (url.includes("api.openai.com")) {
+      openaiCalled = true;
+      throw new Error("OpenAI should not be called due to cache bypass.");
+    }
+    
+    if (url.includes("api.hubapi.com")) {
+      hubspotCalled = true;
+      if (url.endsWith("/deals") && init?.body && init.method === "POST") {
+        const payload = JSON.parse(init.body as string);
+        const closeDateStr = payload.properties.closedate;
+        const d = new Date(closeDateStr);
+        const diffDays = (d.getTime() - new Date().getTime()) / (1000 * 3600 * 24);
+        
+        if (diffDays < 6 || diffDays > 8) {
+          throw new Error(`[Strict Mock Violation] Expected closedate ~7 days out for high urgency, got ${diffDays}`);
+        }
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(closeDateStr)) {
+          throw new Error(`[Strict Mock Violation] Expected closedate to be YYYY-MM-DD, got ${closeDateStr}`);
+        }
+      }
+      return Promise.resolve(new Response(
+        JSON.stringify({ id: "mock_deal_cache" }),
+        { status: 200, headers: { "Content-Type": "application/json" }}));
+    }
+
+    throw new Error(`[Strict Mock Violation] Unhandled network call to: ${url}`);
+  };
+
+  try {
+    // Seed with pre-extracted data!
+    const { data: seedData, error: seedError } = await testDbClient
+      .from("telegram_leads")
+      .insert({
+        telegram_user_id: "cache_test",
+        telegram_chat_id: "99999",
+        message_id: "101",
+        username: "test_client",
+        raw_message: "We have a 50k budget.",
+        sync_status: "pending",
+        extracted_entities: {
+          triage_category: "sales_lead",
+          urgency: "high",
+          lead_pain_point: "Needs automation.",
+          confidence_score: 0.95,
+          extracted_entities: {
+            estimated_budget: 50000,
+            estimated_timeline: "ASAP",
+            company_name: "Test Cache Corp",
+            technical_tags: [],
+            project_type: "other"
+          },
+        }
+      })
+      .select("id")
+      .single();
+      
+    if (seedError) throw seedError;
+    testRowId = seedData.id;
+
+    const request = new Request("http://localhost/telegram-worker", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-internal-webhook-secret": "secure-internal-token",
+      },
+      body: JSON.stringify({ type: "WAKE_UP", table: "telegram_leads", timestamp: new Date().toISOString() }),
+    });
+
+    const response = await WorkerRouter.fetch(request);
+    assertEquals(response.status, 200);
+
+    if (activeBackgroundTask) {
+      await activeBackgroundTask;
+    }
+    
+    const { data: finalRecord, error: fetchError } = await testDbClient
+      .from("telegram_leads")
+      .select("*")
+      .eq("id", testRowId)
+      .single();
+
+    if (fetchError) throw fetchError;
+
+    assertEquals(finalRecord?.sync_status, "synced");
+    assertEquals(finalRecord?.crm_deal_id, "mock_deal_cache");
+    assertEquals(openaiCalled, false);
+    assertEquals(hubspotCalled, true);
 
   } finally {
     if (testRowId) {

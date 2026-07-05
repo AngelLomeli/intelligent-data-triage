@@ -1,4 +1,29 @@
 export const DB_TIMEOUT_ERROR = "DB_TIMEOUT";
+export const PG_UNIQUE_VIOLATION = "23505";
+
+export type LogLevel = "info" | "warn" | "error";
+
+export type LogPayload = {
+  level: LogLevel;
+  service: string;
+  message: string;
+  context?: Record<string, unknown>;
+};
+
+export function logger(payload: LogPayload) {
+  const serialized = JSON.stringify(payload);
+  switch (payload.level) {
+    case "info":
+      console.log(serialized);
+      break;
+    case "warn":
+      console.warn(serialized);
+      break;
+    case "error":
+      console.error(serialized);
+      break;
+  }
+}
 
 export async function withTimeout<T>(
   promise: PromiseLike<T>,
@@ -17,4 +42,41 @@ export async function withTimeout<T>(
       clearTimeout(timerId);
     }
   }
+}
+
+export async function fetchWithRetry(
+  url: string,
+  options?: RequestInit,
+  maxRetries: number = 3
+): Promise<Response> {
+  let attempt = 0;
+  
+  while (attempt <= maxRetries) {
+    const response = await fetch(url, options);
+    
+    // Retry on 429 Too Many Requests or 5xx Server Errors
+    if (response.status === 429 || response.status >= 500) {
+      if (attempt === maxRetries) {
+        return response;
+      }
+      
+      attempt++;
+      // Exponential backoff: 1000ms, 2000ms, 4000ms
+      const baseDelay = 1000 * Math.pow(2, attempt - 1);
+      // Jitter: 0 to 1000ms
+      const jitter = Math.random() * 1000;
+      const delay = baseDelay + jitter;
+      
+      logger({
+        level: "warn",
+        service: "Shared_Utils",
+        message: `HTTP ${response.status} from ${url.split('?')[0]}. Retrying in ${Math.round(delay)}ms... (Attempt ${attempt}/${maxRetries})`
+      });
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    } else {
+      return response;
+    }
+  }
+  
+  throw new Error("fetchWithRetry exceeded max retries");
 }

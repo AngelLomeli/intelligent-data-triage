@@ -12,6 +12,7 @@ create table public.telegram_leads (
     username text,
     raw_message text not null,
     telegram_file_id text,
+    attachment_url text,
     
     -- LLM
     intent text,
@@ -24,7 +25,8 @@ create table public.telegram_leads (
     sync_error_log text,
     
     created_at timestamp with time zone default timezone('utc'::text, now()) not null,
-    updated_at timestamp with time zone default timezone('utc'::text, now()) not null
+    updated_at timestamp with time zone default timezone('utc'::text, now()) not null,
+    unique (telegram_chat_id, message_id)
 );
 
 create trigger handle_updated_at
@@ -34,7 +36,7 @@ create trigger handle_updated_at
 alter table public.telegram_leads enable row level security;
 grant select, insert, update, delete on table public.telegram_leads to service_role;
 
-create index idx_leads_sync_status on public.telegram_leads(sync_status) where sync_status = 'pending';
+create index idx_leads_sync_status on public.telegram_leads(sync_status) where sync_status in ('pending', 'processing', 'failed');
 
 create or replace function public.claim_pending_leads(batch_size int default 5)
 returns setof public.telegram_leads
@@ -109,7 +111,7 @@ create trigger on_lead_inserted
 create trigger on_lead_retried
   after update of sync_status on public.telegram_leads
   for each row
-  when (old.sync_status in ('failed', 'processing') and new.sync_status = 'pending')
+  when (old.sync_status in ('failed', 'processing', 'pending') and new.sync_status = 'pending')
   execute function public.trigger_telegram_worker();
 
 --DLQ sweep
@@ -124,6 +126,7 @@ select cron.schedule(
       from public.telegram_leads
       where (sync_status = 'failed' and updated_at < timezone('utc'::text, now()) - interval '2 minutes')
          or (sync_status = 'processing' and updated_at < timezone('utc'::text, now()) - interval '5 minutes')
+         or (sync_status = 'pending' and updated_at < timezone('utc'::text, now()) - interval '5 minutes')
       limit 10 
       for update skip locked
     );
