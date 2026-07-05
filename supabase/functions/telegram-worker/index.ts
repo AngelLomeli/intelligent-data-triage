@@ -34,6 +34,7 @@ type LeadMeta = {
   telegramFileId: string | null;
   extractedEntities: Record<string, unknown> | null;
   attachmentUrl: string | null;
+  retryCount: number | null;
 };
 
 type DatabaseWebhookPayload = {
@@ -52,13 +53,14 @@ function getConfig(): AppConfig {
   const workerTimeoutMs = Number(Deno.env.get("WORKER_TIMEOUT_MS")) || 25000;
   const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
   const supabaseServiceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+  const hubspotBaseUrl = Deno.env.get("HUBSPOT_API_BASE_URL") ?? "https://api.hubapi.com/crm/objects/2026-03";
 
   return {
     environment,
     internalWebhookSecret,
     openAiApiKey,
     hubspotAccessToken,
-    hubspotBaseUrl: "https://api.hubapi.com/crm/objects/2026-03",
+    hubspotBaseUrl: hubspotBaseUrl,
     hubspotDefaultOwnerId: hubspotDefaultOwnerId,
     telegramBotToken,
     workerTimeoutMs,
@@ -92,9 +94,10 @@ async function processAndEnrichLead(
 
     let extraction: LeadExtraction;
     
-    if (meta.extractedEntities && Object.keys(meta.extractedEntities).length > 0) {
-      logger({ level: "info", service: "TelegramTriage_Worker", message: `Utilizing cached extraction for row ${rowId}.` });
-      extraction = meta.extractedEntities as unknown as LeadExtraction;
+    const cached = meta.extractedEntities as Record<string, any> | null;
+    if (cached && cached.schema_version === "2.0") {
+      logger({ level: "info", service: "TelegramTriage_Worker", message: `Utilizing cached extraction (v2.0) for row ${rowId}.` });
+      extraction = cached as unknown as LeadExtraction;
     } else {
       try {
         extraction = await extractLeadQualification({
@@ -206,7 +209,7 @@ async function processAndEnrichLead(
       .update({
         intent: extraction.triage_category,
         urgency: extraction.urgency,
-        extracted_entities: extraction as unknown as TablesUpdate<"telegram_leads">["extracted_entities"],
+        extracted_entities: { schema_version: "2.0", ...extraction } as unknown as TablesUpdate<"telegram_leads">["extracted_entities"],
         sync_status: finalSyncStatus,
         crm_deal_id: crmDealId,
         attachment_url: attachmentUrl,
@@ -288,7 +291,8 @@ export default {
                         messageId: lead.message_id,
                         telegramFileId: lead.telegram_file_id,
                         extractedEntities: lead.extracted_entities as Record<string, unknown> | null,
-                        attachmentUrl: lead.attachment_url
+                        attachmentUrl: lead.attachment_url,
+                        retryCount: lead.retry_count
                       },
                       config,
                     ),
@@ -305,7 +309,11 @@ export default {
                   
                   await supabaseAdmin
                     .from("telegram_leads")
-                    .update({ sync_status: "failed", sync_error_log: syncError })
+                    .update({ 
+                      sync_status: "failed", 
+                      sync_error_log: syncError,
+                      retry_count: (lead.retry_count || 0) + 1
+                    })
                     .eq("id", lead.id);
                 }
               })

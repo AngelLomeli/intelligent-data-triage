@@ -204,7 +204,8 @@ Deno.test("Worker Router - Circuit Breaker Tripping", async (): Promise<void> =>
         message_id: "101",
         username: "test_client",
         raw_message: "This will trigger a timeout.",
-        sync_status: "pending"
+        sync_status: "pending",
+        retry_count: 0
       })
       .select("id")
       .single();
@@ -237,6 +238,7 @@ Deno.test("Worker Router - Circuit Breaker Tripping", async (): Promise<void> =>
 
     assertEquals(finalRecord?.sync_status, "failed");
     assertEquals(finalRecord?.sync_error_log?.includes("timed out"), true);
+    assertEquals(finalRecord?.retry_count, 1);
 
   } finally {
     if (testRowId) {
@@ -340,7 +342,26 @@ Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> =>
 
     if (url.includes("api.openai.com")) {
       openaiCalled = true;
-      throw new Error("OpenAI should not be called due to cache bypass.");
+      const mockExtraction = {
+        triage_category: "sales_lead",
+        urgency: "high",
+        lead_pain_point: "Needs automation.",
+        confidence_score: 0.95,
+        extracted_entities: {
+          estimated_budget: 50000,
+          estimated_timeline: "ASAP",
+          company_name: "Test Cache Corp",
+          technical_tags: [],
+          project_type: "other",
+          is_recurring_revenue: true
+        },
+      };
+      return Promise.resolve(new Response(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify(mockExtraction) } }]
+      }), { 
+        status: 200,
+        headers: { "Content-Type": "application/json" }
+      }));
     }
     
     if (url.includes("api.hubapi.com")) {
@@ -378,6 +399,7 @@ Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> =>
         raw_message: "We have a 50k budget.",
         sync_status: "pending",
         extracted_entities: {
+          schema_version: "1.0", // Intentionally old to trigger OpenAI bypass
           triage_category: "sales_lead",
           urgency: "high",
           lead_pain_point: "Needs automation.",
@@ -423,8 +445,181 @@ Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> =>
 
     assertEquals(finalRecord?.sync_status, "synced");
     assertEquals(finalRecord?.crm_deal_id, "mock_deal_cache");
-    assertEquals(openaiCalled, false);
+    assertEquals(openaiCalled, true, "OpenAI should have been called because schema_version was 1.0 (mismatch).");
     assertEquals(hubspotCalled, true);
+    
+    // Now test a valid v2.0 cache
+    openaiCalled = false;
+    hubspotCalled = false;
+    
+    await testDbClient
+      .from("telegram_leads")
+      .update({
+        sync_status: "pending",
+        extracted_entities: {
+          schema_version: "2.0",
+          triage_category: "sales_lead",
+          urgency: "high",
+          lead_pain_point: "Needs automation.",
+          confidence_score: 0.95,
+          extracted_entities: {
+            estimated_budget: 50000,
+            estimated_timeline: "ASAP",
+            company_name: "Test Cache Corp v2",
+            technical_tags: [],
+            project_type: "other",
+            is_recurring_revenue: false
+          },
+        }
+      })
+      .eq("id", testRowId);
+      
+    const request2 = new Request("http://localhost/telegram-worker", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-internal-webhook-secret": "secure-internal-token",
+      },
+      body: JSON.stringify({ type: "WAKE_UP", table: "telegram_leads", timestamp: new Date().toISOString() }),
+    });
+
+    const response2 = await WorkerRouter.fetch(request2);
+    assertEquals(response2.status, 200);
+
+    if (activeBackgroundTask) {
+      await activeBackgroundTask;
+    }
+    
+    const { data: finalRecord2, error: fetchError2 } = await testDbClient
+      .from("telegram_leads")
+      .select("*")
+      .eq("id", testRowId)
+      .single();
+
+    if (fetchError2) throw fetchError2;
+
+    assertEquals(finalRecord2?.sync_status, "synced");
+    assertEquals(openaiCalled, false, "OpenAI should NOT have been called because schema_version was 2.0 (match).");
+    assertEquals(hubspotCalled, true);
+
+  } finally {
+    if (testRowId) {
+      await testDbClient.from("telegram_leads").delete().eq("id", testRowId);
+    }
+    teardown();
+  }
+});
+
+Deno.test("Worker Router - Routes Support Requests to Tickets API", async (): Promise<void> => {
+  const { testDbClient, originalFetch, teardown } = setupWorkerEnvironment();
+  let testRowId: string | null = null;
+  let dealsApiCalled = false;
+  let ticketsApiCalled = false;
+
+  globalThis.fetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+
+    if (url.includes("127.0.0.1:54321") || url.includes("localhost:54321")) {
+      return originalFetch(input, init);
+    }
+
+    if (url.includes("api.openai.com")) {
+      const mockExtraction = {
+        triage_category: "support_request",
+        urgency: "high",
+        lead_pain_point: "I cannot log into my account.",
+        confidence_score: 0.95,
+        extracted_entities: {
+          estimated_budget: null,
+          estimated_timeline: null,
+          company_name: null,
+          technical_tags: [],
+          project_type: null,
+          is_recurring_revenue: null
+        },
+      };
+      return Promise.resolve(new Response(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify(mockExtraction) } }]
+      }), { 
+        status: 200,
+        headers: { "Content-Type": "application/json" }
+      }));
+    }
+
+    if (url.includes("api.hubapi.com")) {
+      if (url.endsWith("/deals") && init?.method === "POST") {
+        dealsApiCalled = true;
+      }
+      
+      if (url.endsWith("/tickets") && init?.method === "POST") {
+        ticketsApiCalled = true;
+        return Promise.resolve(new Response(
+          JSON.stringify({ id: "mock_ticket_123" }),
+          { status: 200, headers: { "Content-Type": "application/json" }}));
+      }
+      
+      // Allow contacts search/create
+      if (url.includes("/contacts")) {
+         return Promise.resolve(new Response(
+          JSON.stringify({ id: "mock_contact_123", results: [{ id: "mock_contact_123" }] }),
+          { status: 200, headers: { "Content-Type": "application/json" }}));
+      }
+      // Allow companies search/create
+      if (url.includes("/companies")) {
+         return Promise.resolve(new Response(
+          JSON.stringify({ id: "mock_company_123", results: [] }),
+          { status: 200, headers: { "Content-Type": "application/json" }}));
+      }
+    }
+
+    throw new Error(`[Strict Mock Violation] Unhandled network call to: ${url}`);
+  };
+
+  try {
+    const { data: seedData, error: seedError } = await testDbClient
+      .from("telegram_leads")
+      .insert({
+        telegram_user_id: "support_test",
+        telegram_chat_id: "99999",
+        message_id: "102",
+        username: "test_client_support",
+        raw_message: "I need help with my account.",
+        sync_status: "pending"
+      })
+      .select("id")
+      .single();
+      
+    if (seedError) throw seedError;
+    testRowId = seedData.id;
+
+    const request = new Request("http://localhost/telegram-worker", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-internal-webhook-secret": "secure-internal-token",
+      },
+      body: JSON.stringify({ type: "WAKE_UP", table: "telegram_leads", timestamp: new Date().toISOString() }),
+    });
+
+    const response = await WorkerRouter.fetch(request);
+    assertEquals(response.status, 200);
+
+    if (activeBackgroundTask) {
+      await activeBackgroundTask;
+    }
+    
+    const { data: finalRecord, error: fetchError } = await testDbClient
+      .from("telegram_leads")
+      .select("*")
+      .eq("id", testRowId)
+      .single();
+
+    if (fetchError) throw fetchError;
+
+    assertEquals(finalRecord?.sync_status, "synced");
+    assertEquals(finalRecord?.crm_deal_id, "mock_ticket_123");
+    assertEquals(dealsApiCalled, false, "Deals API should not be called for support requests.");
+    assertEquals(ticketsApiCalled, true, "Tickets API should be called for support requests.");
 
   } finally {
     if (testRowId) {

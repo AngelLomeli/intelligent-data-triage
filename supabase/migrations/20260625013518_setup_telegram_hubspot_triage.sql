@@ -21,6 +21,7 @@ create table public.telegram_leads (
     
     -- internal
     sync_status text default 'pending' check (sync_status in ('pending', 'processing', 'synced', 'failed', 'ignored')),
+    retry_count int default 0,
     crm_deal_id text,
     sync_error_log text,
     
@@ -56,8 +57,8 @@ as $$
   returning *;
 $$;
 
-create or replace function public.trigger_telegram_worker()
-returns trigger language plpgsql security definer
+create or replace function public.invoke_worker_webhook()
+returns void language plpgsql security definer
 as $$
 declare
   webhook_payload jsonb;
@@ -83,7 +84,7 @@ begin
 
   webhook_payload := jsonb_build_object(
     'type', 'WAKE_UP',
-    'table', TG_TABLE_NAME,
+    'table', 'telegram_leads',
     'timestamp', timezone('utc'::text, now())
   );
 
@@ -95,7 +96,14 @@ begin
     ),
     body := webhook_payload
   ) into request_id;
+end;
+$$;
 
+create or replace function public.trigger_telegram_worker()
+returns trigger language plpgsql security definer
+as $$
+begin
+  perform public.invoke_worker_webhook();
   return NEW;
 end;
 $$;
@@ -108,28 +116,30 @@ create trigger on_lead_inserted
   for each row
   execute function public.trigger_telegram_worker();
 
-create trigger on_lead_retried
-  after update of sync_status on public.telegram_leads
-  for each row
-  when (old.sync_status in ('failed', 'processing', 'pending') and new.sync_status = 'pending')
-  execute function public.trigger_telegram_worker();
-
 --DLQ sweep
 select cron.schedule(
   'requeue_stale_leads', 
-  '* * * * *',        
+  '*/5 * * * *',        
   $$
-    update public.telegram_leads
-    set sync_status = 'pending'
-    where id in (
-      select id 
-      from public.telegram_leads
-      where (sync_status = 'failed' and updated_at < timezone('utc'::text, now()) - interval '2 minutes')
-         or (sync_status = 'processing' and updated_at < timezone('utc'::text, now()) - interval '5 minutes')
-         or (sync_status = 'pending' and updated_at < timezone('utc'::text, now()) - interval '5 minutes')
-      limit 10 
-      for update skip locked
-    );
+    with updated as (
+      update public.telegram_leads
+      set sync_status = 'pending'
+      where id in (
+        select id 
+        from public.telegram_leads
+        where retry_count < 3
+          and (
+             (sync_status = 'failed' and updated_at < timezone('utc'::text, now()) - interval '2 minutes')
+             or (sync_status = 'processing' and updated_at < timezone('utc'::text, now()) - interval '5 minutes')
+             or (sync_status = 'pending' and updated_at < timezone('utc'::text, now()) - interval '5 minutes')
+          )
+        limit 10 
+        for update skip locked
+      )
+      returning id
+    )
+    select public.invoke_worker_webhook()
+    where exists (select 1 from updated);
   $$
 );
 

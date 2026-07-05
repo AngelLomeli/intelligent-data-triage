@@ -44,6 +44,7 @@ export type Database = {
           intent: string | null
           message_id: string
           raw_message: string
+          retry_count: number | null
           sync_error_log: string | null
           sync_status: string | null
           telegram_chat_id: string
@@ -62,6 +63,7 @@ export type Database = {
           intent?: string | null
           message_id: string
           raw_message: string
+          retry_count?: number | null
           sync_error_log?: string | null
           sync_status?: string | null
           telegram_chat_id: string
@@ -80,6 +82,7 @@ export type Database = {
           intent?: string | null
           message_id?: string
           raw_message?: string
+          retry_count?: number | null
           sync_error_log?: string | null
           sync_status?: string | null
           telegram_chat_id?: string
@@ -107,6 +110,7 @@ export type Database = {
           intent: string | null
           message_id: string
           raw_message: string
+          retry_count: number | null
           sync_error_log: string | null
           sync_status: string | null
           telegram_chat_id: string

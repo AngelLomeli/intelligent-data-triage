@@ -1,13 +1,8 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "./database.types.ts";
 
-let supabaseAdminInstance: SupabaseClient<Database> | null = null;
-
 export function getSupabaseAdmin(url: string, key: string): SupabaseClient<Database> {
-  if (!supabaseAdminInstance) {
-    supabaseAdminInstance = createClient<Database>(url, key);
-  }
-  return supabaseAdminInstance;
+  return createClient<Database>(url, key);
 }
 
 export const DB_TIMEOUT_ERROR = "DB_TIMEOUT";

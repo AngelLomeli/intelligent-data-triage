@@ -40,6 +40,34 @@ type DealProperties = {
   amount?: string;
   closedate?: string;
   hubspot_owner_id: string;
+  telegram_chat_id?: string;
+  telegram_message_id?: string;
+  tech_stack?: string;
+  estimated_timeline?: string;
+  is_recurring_revenue?: boolean | null;
+  urgency?: string;
+};
+
+type TicketProperties = {
+  hs_pipeline: string;
+  hs_pipeline_stage: string;
+  hs_ticket_priority: string;
+  subject: string;
+  content: string;
+  hubspot_owner_id: string;
+  telegram_chat_id?: string;
+  telegram_message_id?: string;
+};
+
+type TicketPayload = {
+  properties: TicketProperties;
+  associations: Array<{
+    to: { id: string };
+    types: Array<{
+      associationCategory: "HUBSPOT_DEFINED";
+      associationTypeId: number;
+    }>;
+  }>;
 };
 
 type DealPayload = {
@@ -168,6 +196,25 @@ async function ensureHubSpotContact(
       body: JSON.stringify({ properties: contactProperties }),
     });
 
+    if (createContactResponse.status === 409) {
+      logger({ level: "warn", service: "HubSpot_Service", message: "Contact Create Conflict (409). A concurrent process likely created this contact. Re-running search." });
+      const fallbackSearchResponse = await fetchWithRetry(`${baseUrl}/contacts/search`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(searchPayload),
+      });
+
+      if (fallbackSearchResponse.ok) {
+        const fallbackSearchData = await parseJsonResponse<HubSpotSearchResponse>(fallbackSearchResponse);
+        if (fallbackSearchData.results && fallbackSearchData.results.length > 0) {
+          contactId = fallbackSearchData.results[0].id;
+          logger({ level: "info", service: "HubSpot_Service", message: "Successfully resolved contact ID from 409 fallback search.", context: { contactId } });
+          return contactId;
+        }
+      }
+      throw new Error("Failed to resolve Contact record via 409 fallback search.");
+    }
+
     if (!createContactResponse.ok) {
       const errorText = await createContactResponse.text();
       logger({ level: "error", service: "HubSpot_Service", message: "Contact Create Rejection", context: { errorText } });
@@ -228,6 +275,25 @@ async function ensureHubSpotCompany(
         body: JSON.stringify({ properties: { name: extractedCompany } }),
       });
 
+      if (createCompanyResponse.status === 409) {
+        logger({ level: "warn", service: "HubSpot_Service", message: "Company Create Conflict (409). Re-running search." });
+        const fallbackSearchResponse = await fetchWithRetry(`${baseUrl}/companies/search`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(searchCompanyPayload),
+        });
+
+        if (fallbackSearchResponse.ok) {
+          const fallbackSearchData = await parseJsonResponse<HubSpotSearchResponse>(fallbackSearchResponse);
+          if (fallbackSearchData.results && fallbackSearchData.results.length > 0) {
+            companyId = fallbackSearchData.results[0].id;
+            logger({ level: "info", service: "HubSpot_Service", message: "Successfully resolved company ID from 409 fallback search.", context: { companyId } });
+            return companyId;
+          }
+        }
+        throw new Error("Failed to resolve Company record via 409 fallback search.");
+      }
+
       if (createCompanyResponse.ok) {
         const companyData = await parseJsonResponse<HubSpotCreateResponse>(createCompanyResponse);
         companyId = companyData.id;
@@ -270,13 +336,8 @@ async function createHubSpotDeal(
   let enrichedDescription = `
 *Telegram Context:*
 User: @${username} (ID: ${args.telegramUserId})
-Chat ID: ${args.telegramChatId}
-Message ID: ${args.messageId}
 ---
 Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
-Timeline: ${extraction.extracted_entities.estimated_timeline ?? "Not specified"}
-Urgency: ${extraction.urgency}
-Tech Stack: ${tags}
   `.trim();
 
   if (args.attachmentUrl) {
@@ -321,6 +382,12 @@ Tech Stack: ${tags}
       amount: dealAmount,
       closedate: computedCloseDate,
       hubspot_owner_id: hubspotDefaultOwnerId,
+      telegram_chat_id: args.telegramChatId,
+      telegram_message_id: args.messageId,
+      tech_stack: tags,
+      estimated_timeline: extraction.extracted_entities.estimated_timeline ?? undefined,
+      is_recurring_revenue: extraction.extracted_entities.is_recurring_revenue,
+      urgency: extraction.urgency,
     },
     associations: dealAssociations,
   };
@@ -342,6 +409,93 @@ Tech Stack: ${tags}
   logger({ level: "info", service: "HubSpot_Service", message: "Deal created successfully.", context: { crmDealId } });
 
   return crmDealId;
+}
+
+async function createHubSpotTicket(
+  args: CreateHubSpotDealArgs,
+): Promise<string | null> {
+  const {
+    headers,
+    baseUrl,
+    contactId,
+    companyId,
+    username,
+    extraction,
+    hubspotDefaultOwnerId,
+  } = args;
+
+  if (extraction.triage_category !== "support_request") {
+    return null;
+  }
+
+  let enrichedDescription = `
+*Telegram Context:*
+User: @${username} (ID: ${args.telegramUserId})
+---
+Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
+  `.trim();
+
+  if (args.attachmentUrl) {
+    enrichedDescription += `\n\nAttachment: [View securely in Supabase](${args.attachmentUrl})`;
+  }
+
+  const subject = extraction.extracted_entities.company_name
+    ? `Support Request: ${extraction.extracted_entities.company_name}`
+    : `Support Request: @${username}`;
+
+  let ticketPriority = "LOW";
+  if (extraction.urgency === "high") ticketPriority = "HIGH";
+  else if (extraction.urgency === "medium") ticketPriority = "MEDIUM";
+
+  const ticketAssociations: TicketPayload["associations"] = [{
+    to: { id: contactId },
+    types: [{
+      associationCategory: "HUBSPOT_DEFINED",
+      associationTypeId: 16, // Contact to Ticket
+    }],
+  }];
+
+  if (companyId) {
+    ticketAssociations.push({
+      to: { id: companyId },
+      types: [{
+        associationCategory: "HUBSPOT_DEFINED",
+        associationTypeId: 26, // Company to Ticket
+      }],
+    });
+  }
+
+  const ticketPayload: TicketPayload = {
+    properties: {
+      hs_pipeline: "0", 
+      hs_pipeline_stage: "1", 
+      hs_ticket_priority: ticketPriority,
+      subject: subject,
+      content: enrichedDescription,
+      hubspot_owner_id: hubspotDefaultOwnerId,
+      telegram_chat_id: args.telegramChatId,
+      telegram_message_id: args.messageId,
+    },
+    associations: ticketAssociations,
+  };
+
+  const createTicketResponse = await fetchWithRetry(`${baseUrl}/tickets`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(ticketPayload),
+  });
+
+  if (!createTicketResponse.ok) {
+    const errorText = await createTicketResponse.text();
+    logger({ level: "error", service: "HubSpot_Service", message: "API Rejection", context: { errorText } });
+    throw new Error("Failed to create Ticket in HubSpot");
+  }
+
+  const createTicketData = await parseJsonResponse<HubSpotCreateResponse>(createTicketResponse);
+  const crmTicketId = createTicketData.id;
+  logger({ level: "info", service: "HubSpot_Service", message: "Ticket created successfully.", context: { crmTicketId } });
+
+  return crmTicketId;
 }
 
 export async function syncLeadToHubSpot(
@@ -371,22 +525,40 @@ export async function syncLeadToHubSpot(
       extraction,
     });
 
-    const crmDealId = await createHubSpotDeal({
-      headers,
-      baseUrl,
-      contactId,
-      companyId,
-      telegramUserId,
-      telegramChatId,
-      messageId,
-      username,
-      extraction,
-      hubspotDefaultOwnerId,
-      attachmentUrl,
-    });
+    let crmObjectId: string | null = null;
+    
+    if (extraction.triage_category === "support_request") {
+      crmObjectId = await createHubSpotTicket({
+        headers,
+        baseUrl,
+        contactId,
+        companyId,
+        telegramUserId,
+        telegramChatId,
+        messageId,
+        username,
+        extraction,
+        hubspotDefaultOwnerId,
+        attachmentUrl,
+      });
+    } else {
+      crmObjectId = await createHubSpotDeal({
+        headers,
+        baseUrl,
+        contactId,
+        companyId,
+        telegramUserId,
+        telegramChatId,
+        messageId,
+        username,
+        extraction,
+        hubspotDefaultOwnerId,
+        attachmentUrl,
+      });
+    }
 
     logger({ level: "info", service: "HubSpot_Service", message: "CRM sync completed successfully.", context: { telegramUserId } });
-    return { crmDealId };
+    return { crmDealId: crmObjectId };
   } catch (err: unknown) {
     const errorInstance = err instanceof Error ? err : new Error("Unknown HubSpot sync error");
     logger({ level: "error", service: "HubSpot_Service", message: errorInstance.message, context: { stack: errorInstance.stack } });
