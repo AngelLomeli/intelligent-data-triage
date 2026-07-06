@@ -1,0 +1,68 @@
+# Environment & Secrets Guide
+
+This project relies on several external APIs and internal security tokens. 
+
+Because this architecture bridges local development, edge computing, and background database triggers (`pg_net`), it is critical to understand **where** each secret needs to be stored depending on your environment.
+
+---
+
+## 1. The Secrets (`.env.example`)
+
+Below is a breakdown of the variables found in `supabase/functions/.env.example` and what they do:
+
+| Variable | Purpose |
+|----------|---------|
+| `TELEGRAM_BOT_TOKEN` | Used by the worker to securely download media attachments from Telegram servers. |
+| `TELEGRAM_BOT_WEBHOOK_SECRET` | A custom cryptographic string you invent. Used to verify that inbound webhooks actually came from Telegram. |
+| `INTERNAL_WEBHOOK_SECRET` | A custom cryptographic string you invent. Used by the database (`pg_net`) to securely wake up the worker edge function. |
+| `OPENAI_API_KEY` | Your standard OpenAI API key (`sk-proj-...`). Required for the extraction engine. |
+| `HUBSPOT_ACCESS_TOKEN` | Your HubSpot Private App token (`pat-na...`). Used to sync extracted data into your CRM. |
+| `HUBSPOT_DEFAULT_OWNER_ID` | The numeric ID of the HubSpot user who should be assigned new Deals and Contacts by default. |
+
+---
+
+## 2. Local Development
+
+When testing locally, **all** of these secrets simply go into a single file at `supabase/functions/.env`. 
+
+The local Supabase emulator automatically loads this file when you run `supabase functions serve` or `deno task start`. The local `pg_net` trigger is configured to bypass strict webhook authentication during local development.
+
+---
+
+## 3. Production Deployment
+
+When deploying to a live Supabase project, secrets are split between the Edge Functions and the Database Vault. **Do not upload your `.env` file.**
+
+### A. Edge Function Secrets
+Set the external API keys and your webhook secrets directly in the Supabase CLI so they are securely injected into the edge runtime:
+
+```bash
+supabase secrets set TELEGRAM_BOT_TOKEN="your_bot_token"
+supabase secrets set TELEGRAM_BOT_WEBHOOK_SECRET="your_custom_string"
+supabase secrets set INTERNAL_WEBHOOK_SECRET="your_other_custom_string"
+supabase secrets set OPENAI_API_KEY="sk-..."
+supabase secrets set HUBSPOT_ACCESS_TOKEN="pat-..."
+supabase secrets set HUBSPOT_DEFAULT_OWNER_ID="12345678"
+```
+
+### B. The Database Vault (`pg_net`)
+In production, the database uses `pg_net` to ping the worker function asynchronously. To do this securely, the database needs to know the worker's URL and the authorization token (`INTERNAL_WEBHOOK_SECRET`). 
+
+You must store these in the Supabase Vault so the database can access them:
+
+1. Go to your Supabase Dashboard -> **Settings** -> **API**. Note your **Project URL**.
+2. Go to the **SQL Editor** and run:
+
+```sql
+-- Store the URL of your worker function
+select vault.create_secret(
+  'https://<your-project-ref>.supabase.co/functions/v1/telegram-worker',
+  'telegram_worker_url'
+);
+
+-- Store your INTERNAL_WEBHOOK_SECRET here so pg_net can use it to ping the worker
+select vault.create_secret(
+  '<your-INTERNAL_WEBHOOK_SECRET-value>',
+  'telegram_worker_token'
+);
+```

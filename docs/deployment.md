@@ -1,0 +1,109 @@
+# Deployment Guide
+
+This guide outlines the steps required to deploy the Intelligent Data Triage Platform (IDTP) to a production environment using Supabase and Deno Edge Functions.
+
+## Prerequisites
+- A [Supabase](https://supabase.com/) account and a new, empty project.
+- The [Supabase CLI](https://supabase.com/docs/guides/cli) installed locally.
+- [Deno](https://deno.land/) (≥ 2.0) installed locally.
+- API keys for OpenAI, HubSpot, and a Telegram Bot token.
+
+---
+
+## 1. Link Your Project & Push the Database
+
+First, connect your local CLI to your remote Supabase project and apply the database schema.
+
+```bash
+# Login to the CLI (if you haven't already)
+supabase login
+
+# Link your local repository to the remote project
+supabase link --project-ref <your-project-ref>
+
+# Push the database schema, tables, and pg_cron triggers
+supabase db push
+```
+
+---
+
+## 2. Configure HubSpot Custom Properties
+
+The pipeline extracts specific metadata (like Project Type, Urgency, and Telegram identifiers) and maps them to custom properties in HubSpot. **If these properties do not exist in your HubSpot portal, the synchronization will fail.**
+
+We have provided an automated script to provision these properties via the HubSpot API.
+
+1. Ensure your `.env` file (or terminal environment) contains your `HUBSPOT_API_KEY`.
+2. Run the setup script:
+
+```bash
+deno run -A scripts/setup-hubspot.ts
+```
+
+This script is idempotent and will safely skip properties that already exist. It configures `telegram_user_id` as a unique identifier to prevent duplicate contact creation.
+
+---
+
+## 3. Set Production Secrets
+
+The architecture relies on environment variables for external APIs and the Supabase Vault for internal `pg_net` webhooks.
+
+### Edge Function Secrets
+Set the external API keys for the Edge Functions:
+
+```bash
+supabase secrets set TELEGRAM_BOT_TOKEN="your_bot_token"
+supabase secrets set TELEGRAM_BOT_WEBHOOK_SECRET="your_custom_webhook_secret"
+supabase secrets set OPENAI_API_KEY="sk-..."
+supabase secrets set HUBSPOT_API_KEY="pat-..."
+```
+
+*(See `docs/secrets.md` for a comprehensive breakdown of all required variables).*
+
+### Supabase Vault (Internal Webhook Secrets)
+The `pg_net` extension uses the Supabase Vault to securely store the URL and token required to ping the worker function.
+
+1. Go to your Supabase Dashboard -> **Settings** -> **API**. Note your **Project URL** and **`anon` public key**.
+2. Go to the **SQL Editor** in the dashboard and execute the following to store the secrets in the Vault:
+
+```sql
+-- Store the URL of your worker function
+select vault.create_secret(
+  'https://<your-project-ref>.supabase.co/functions/v1/telegram-worker',
+  'telegram_worker_url'
+);
+
+-- Store the anon key to authorize the internal ping
+select vault.create_secret(
+  '<your-anon-public-key>',
+  'telegram_worker_token'
+);
+```
+
+---
+
+## 4. Deploy Edge Functions
+
+Deploy both the ingestion endpoint and the background worker to the edge:
+
+```bash
+supabase functions deploy telegram-ingest --no-verify-jwt
+supabase functions deploy telegram-worker
+```
+
+*Note: `telegram-ingest` requires the `--no-verify-jwt` flag because Telegram cannot natively sign payloads with a Supabase JWT. It authenticates using the `X-Telegram-Bot-Api-Secret-Token` header instead.*
+
+---
+
+## 5. Connect Telegram
+
+Finally, tell Telegram where to send new messages. Use curl or your browser to hit the Telegram `setWebhook` API, pointing it to your deployed `telegram-ingest` function and passing the secret token you defined earlier.
+
+```bash
+curl -F "url=https://<your-project-ref>.supabase.co/functions/v1/telegram-ingest" \
+     -F "secret_token=your_custom_webhook_secret" \
+     https://api.telegram.org/bot<your_bot_token>/setWebhook
+```
+
+### Verification
+Send a test message to your Telegram bot. You should see a successful run in the Supabase Edge Function logs, and the structured lead should appear in your HubSpot pipeline within seconds.
