@@ -116,6 +116,31 @@ async function parseJsonResponse<T>(response: Response): Promise<T> {
   return JSON.parse(text) as T;
 }
 
+async function executeWithConflictResolution(
+  createCall: () => Promise<Response>,
+  fallbackSearchCall: () => Promise<Response>,
+  entityName: string
+): Promise<Response | string> {
+  const createResponse = await createCall();
+
+  if (createResponse.status === 409) {
+    logger({ level: "warn", service: "HubSpot_Service", message: `${entityName} Create Conflict (409). Re-running search.` });
+    const fallbackSearchResponse = await fallbackSearchCall();
+
+    if (fallbackSearchResponse.ok) {
+      const fallbackSearchData = await parseJsonResponse<HubSpotSearchResponse>(fallbackSearchResponse);
+      if (fallbackSearchData.results && fallbackSearchData.results.length > 0) {
+        const resolvedId = fallbackSearchData.results[0].id;
+        logger({ level: "info", service: "HubSpot_Service", message: `Successfully resolved ${entityName.toLowerCase()} ID from 409 fallback search.`, context: { resolvedId } });
+        return resolvedId;
+      }
+    }
+    throw new Error(`Failed to resolve ${entityName} record via 409 fallback search.`);
+  }
+
+  return createResponse;
+}
+
 function computeCloseDate(urgency: "low" | "medium" | "high"): string {
   const date = new Date();
   
@@ -190,30 +215,25 @@ async function ensureHubSpotContact(
       contactProperties.company = extraction.extracted_entities.company_name;
     }
 
-    const createContactResponse = await fetchWithRetry(`${baseUrl}/contacts`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ properties: contactProperties }),
-    });
-
-    if (createContactResponse.status === 409) {
-      logger({ level: "warn", service: "HubSpot_Service", message: "Contact Create Conflict (409). A concurrent process likely created this contact. Re-running search." });
-      const fallbackSearchResponse = await fetchWithRetry(`${baseUrl}/contacts/search`, {
+    const result = await executeWithConflictResolution(
+      () => fetchWithRetry(`${baseUrl}/contacts`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ properties: contactProperties }),
+      }),
+      () => fetchWithRetry(`${baseUrl}/contacts/search`, {
         method: "POST",
         headers,
         body: JSON.stringify(searchPayload),
-      });
+      }),
+      "Contact"
+    );
 
-      if (fallbackSearchResponse.ok) {
-        const fallbackSearchData = await parseJsonResponse<HubSpotSearchResponse>(fallbackSearchResponse);
-        if (fallbackSearchData.results && fallbackSearchData.results.length > 0) {
-          contactId = fallbackSearchData.results[0].id;
-          logger({ level: "info", service: "HubSpot_Service", message: "Successfully resolved contact ID from 409 fallback search.", context: { contactId } });
-          return contactId;
-        }
-      }
-      throw new Error("Failed to resolve Contact record via 409 fallback search.");
+    if (typeof result === "string") {
+      return result;
     }
+
+    const createContactResponse = result;
 
     if (!createContactResponse.ok) {
       const errorText = await createContactResponse.text();
@@ -269,30 +289,25 @@ async function ensureHubSpotCompany(
       companyId = searchCompanyData.results[0].id;
       logger({ level: "info", service: "HubSpot_Service", message: "Existing company found.", context: { companyId } });
     } else {
-      const createCompanyResponse = await fetchWithRetry(`${baseUrl}/companies`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ properties: { name: extractedCompany } }),
-      });
-
-      if (createCompanyResponse.status === 409) {
-        logger({ level: "warn", service: "HubSpot_Service", message: "Company Create Conflict (409). Re-running search." });
-        const fallbackSearchResponse = await fetchWithRetry(`${baseUrl}/companies/search`, {
+      const result = await executeWithConflictResolution(
+        () => fetchWithRetry(`${baseUrl}/companies`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ properties: { name: extractedCompany } }),
+        }),
+        () => fetchWithRetry(`${baseUrl}/companies/search`, {
           method: "POST",
           headers,
           body: JSON.stringify(searchCompanyPayload),
-        });
+        }),
+        "Company"
+      );
 
-        if (fallbackSearchResponse.ok) {
-          const fallbackSearchData = await parseJsonResponse<HubSpotSearchResponse>(fallbackSearchResponse);
-          if (fallbackSearchData.results && fallbackSearchData.results.length > 0) {
-            companyId = fallbackSearchData.results[0].id;
-            logger({ level: "info", service: "HubSpot_Service", message: "Successfully resolved company ID from 409 fallback search.", context: { companyId } });
-            return companyId;
-          }
-        }
-        throw new Error("Failed to resolve Company record via 409 fallback search.");
+      if (typeof result === "string") {
+        return result;
       }
+
+      const createCompanyResponse = result;
 
       if (createCompanyResponse.ok) {
         const companyData = await parseJsonResponse<HubSpotCreateResponse>(createCompanyResponse);

@@ -127,7 +127,7 @@ select cron.schedule(
       where id in (
         select id 
         from public.telegram_leads
-        where retry_count < 3
+        where retry_count < 5
           and (
              (sync_status = 'failed' and updated_at < timezone('utc'::text, now()) - interval '2 minutes')
              or (sync_status = 'processing' and updated_at < timezone('utc'::text, now()) - interval '5 minutes')

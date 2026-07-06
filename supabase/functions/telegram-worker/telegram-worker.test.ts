@@ -955,3 +955,209 @@ Deno.test("Worker Router - Processes Media Attachments", async (): Promise<void>
     teardown();
   }
 });
+
+Deno.test("Worker Router - HubSpot 409 Company Conflict Fallback", async (): Promise<void> => {
+  const { testDbClient, originalFetch, teardown } = setupWorkerEnvironment();
+  let testRowId: string | null = null;
+  let createCompanyCalls = 0;
+
+  globalThis.fetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+
+    if (url.includes("127.0.0.1:54321") || url.includes("localhost:54321")) {
+      return originalFetch(input, init);
+    }
+
+    if (url.includes("api.openai.com")) {
+      const mockExtraction = {
+        triage_category: "sales_lead",
+        urgency: "high",
+        lead_pain_point: "Test Company Conflict",
+        confidence_score: 0.95,
+        extracted_entities: {
+          estimated_budget: 50000,
+          estimated_timeline: "ASAP",
+          company_name: "Conflict Corp",
+          technical_tags: [],
+          project_type: "other",
+          is_recurring_revenue: null
+        },
+      };
+      return Promise.resolve(new Response(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify(mockExtraction) } }]
+      }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    }
+
+    if (url.includes("api.hubapi.com")) {
+      if (url.endsWith("/contacts/search")) return Promise.resolve(new Response(JSON.stringify({ results: [{ id: "mock_contact" }] }), { status: 200 }));
+      if (url.endsWith("/deals")) return Promise.resolve(new Response(JSON.stringify({ id: "mock_deal_comp_conflict" }), { status: 200 }));
+      
+      if (url.endsWith("/companies/search")) {
+        if (createCompanyCalls === 0) {
+           return Promise.resolve(new Response(JSON.stringify({ results: [] }), { status: 200 }));
+        } else {
+           return Promise.resolve(new Response(JSON.stringify({ results: [{ id: "recovered_company_123" }] }), { status: 200 }));
+        }
+      }
+      if (url.endsWith("/companies") && init?.method === "POST") {
+        createCompanyCalls++;
+        return Promise.resolve(new Response(JSON.stringify({ message: "Company already exists" }), { status: 409 }));
+      }
+    }
+
+    throw new Error(`[Strict Mock Violation] Unhandled network call to: ${url}`);
+  };
+
+  try {
+    const { data: seedData, error: seedError } = await testDbClient
+      .from("telegram_leads")
+      .insert({
+        telegram_user_id: "comp_conflict_test",
+        telegram_chat_id: "99999",
+        message_id: "106",
+        username: "test_client",
+        raw_message: "Test message.",
+        sync_status: "pending"
+      })
+      .select("id")
+      .single();
+      
+    if (seedError) throw seedError;
+    testRowId = seedData.id;
+
+    const request = new Request("http://localhost/telegram-worker", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-internal-webhook-secret": "secure-internal-token",
+      },
+      body: JSON.stringify({ type: "WAKE_UP", table: "telegram_leads", timestamp: new Date().toISOString() }),
+    });
+
+    const response = await WorkerRouter.fetch(request);
+    assertEquals(response.status, 200);
+
+    if (activeBackgroundTask) {
+      await activeBackgroundTask;
+    }
+    const { data: finalRecord, error: fetchError } = await testDbClient
+      .from("telegram_leads")
+      .select("*")
+      .eq("id", testRowId)
+      .single();
+
+    if (fetchError) throw fetchError;
+
+    assertEquals(finalRecord?.sync_status, "synced");
+    assertEquals(finalRecord?.crm_deal_id, "mock_deal_comp_conflict");
+    assertEquals(createCompanyCalls, 1);
+  } finally {
+    if (testRowId) {
+      await testDbClient.from("telegram_leads").delete().eq("id", testRowId);
+    }
+    teardown();
+  }
+});
+
+Deno.test("Worker Router - Poison Pill Retry Limit Exhaustion", async (): Promise<void> => {
+  const { testDbClient, teardown } = setupWorkerEnvironment();
+  let testRowId: string | null = null;
+
+  try {
+    const { data: seedData, error: seedError } = await testDbClient
+      .from("telegram_leads")
+      .insert({
+        telegram_user_id: "poison_limit_test",
+        telegram_chat_id: "99999",
+        message_id: "107",
+        username: "test_client",
+        raw_message: "Toxic message.",
+        sync_status: "failed",
+        retry_count: 5,
+        updated_at: new Date(Date.now() - 1000 * 60 * 10).toISOString(),
+      })
+      .select("id")
+      .single();
+      
+    if (seedError) throw seedError;
+    testRowId = seedData.id;
+
+    // Simulate the DLQ sweep condition
+    const { error: updateError } = await testDbClient
+      .from("telegram_leads")
+      .update({ sync_status: "pending" })
+      .lt("retry_count", 5)
+      .eq("sync_status", "failed");
+
+    if (updateError) throw updateError;
+
+    const { data: finalRecord, error: fetchError } = await testDbClient
+      .from("telegram_leads")
+      .select("*")
+      .eq("id", testRowId)
+      .single();
+
+    if (fetchError) throw fetchError;
+
+    assertEquals(finalRecord?.sync_status, "failed");
+  } finally {
+    if (testRowId) {
+      await testDbClient.from("telegram_leads").delete().eq("id", testRowId);
+    }
+    teardown();
+  }
+});
+
+Deno.test("Worker Router - Ignore Terminal States on Replay", async (): Promise<void> => {
+  const { testDbClient, teardown } = setupWorkerEnvironment();
+  let testRowId: string | null = null;
+
+  try {
+    const { data: seedData, error: seedError } = await testDbClient
+      .from("telegram_leads")
+      .insert({
+        telegram_user_id: "terminal_test",
+        telegram_chat_id: "99999",
+        message_id: "108",
+        username: "test_client",
+        raw_message: "Terminal state test.",
+        sync_status: "synced"
+      })
+      .select("id")
+      .single();
+      
+    if (seedError) throw seedError;
+    testRowId = seedData.id;
+
+    const request = new Request("http://localhost/telegram-worker", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-internal-webhook-secret": "secure-internal-token",
+      },
+      body: JSON.stringify({ type: "WAKE_UP", table: "telegram_leads", timestamp: new Date().toISOString() }),
+    });
+
+    const response = await WorkerRouter.fetch(request);
+    assertEquals(response.status, 200);
+
+    if (activeBackgroundTask) {
+      await activeBackgroundTask;
+    }
+    
+    const { data: finalRecord, error: fetchError } = await testDbClient
+      .from("telegram_leads")
+      .select("*")
+      .eq("id", testRowId)
+      .single();
+
+    if (fetchError) throw fetchError;
+
+    assertEquals(finalRecord?.sync_status, "synced");
+  } finally {
+    if (testRowId) {
+      await testDbClient.from("telegram_leads").delete().eq("id", testRowId);
+    }
+    teardown();
+  }
+});

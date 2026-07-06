@@ -43,6 +43,7 @@ export async function withTimeout<T>(
   });
 
   try {
+    Promise.resolve(promise).catch(() => {}); // Swallow late rejections
     return await Promise.race([Promise.resolve(promise), timeoutPromise]);
   } finally {
     if (timerId !== undefined) {
@@ -59,7 +60,13 @@ export async function fetchWithRetry(
   let attempt = 0;
   
   while (attempt <= maxRetries) {
-    const response = await fetch(url, options);
+    let response: Response;
+    try {
+      response = await fetch(url, options);
+    } catch (error) {
+      // Treat network layer exceptions (e.g. DNS failure) as transient 503 errors to trigger backoff
+      response = { status: 503 } as Response;
+    }
     
     // Retry on 429 Too Many Requests or 5xx Server Errors
     if (response.status === 429 || response.status >= 500) {
