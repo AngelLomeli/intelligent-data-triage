@@ -1,0 +1,43 @@
+name: CI Pipeline
+
+# Trigger this workflow on pushes to the main branch, or any Pull Request.
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  test:
+    name: Lint, Format, and Test
+    runs-on: ubuntu-latest
+
+    steps:
+      # 1. Check out the repository code into the CI runner
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      # 2. Install the Deno runtime environment
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x # Pin to Deno v2.x
+
+      # 3. Verify Code Formatting (fails if files aren't formatted cleanly)
+      - name: Check Formatting
+        run: deno fmt --check
+
+      # 4. Run the Linter to catch syntax and style errors
+      - name: Run Linter
+        run: deno lint
+
+      # 5. Prepare Environment Variables for Offline Tests
+      # The tests expect a local .env file. Since we don't commit our real .env,
+      # we simply copy the example file to satisfy the file requirement.
+      - name: Prepare Test Environment
+        run: cp supabase/functions/.env.example supabase/functions/.env
+
+      # 6. Execute the Test Suite
+      # This runs the exact same 'deno task test' command you use locally.
+      - name: Run Tests
+        run: deno task test

@@ -2,7 +2,11 @@ import OpenAI from "openai";
 import { logger } from "$shared/utils.ts";
 
 export type LeadExtraction = {
-  triage_category: "sales_lead" | "support_request" | "general_inquiry" | "spam_or_noise";
+  triage_category:
+    | "sales_lead"
+    | "support_request"
+    | "general_inquiry"
+    | "spam_or_noise";
   urgency: "low" | "medium" | "high";
   lead_pain_point: string | null;
   confidence_score: number;
@@ -11,7 +15,12 @@ export type LeadExtraction = {
     estimated_timeline: string | null;
     company_name: string | null;
     technical_tags: string[];
-    project_type: "legacy_modernization" | "cloud_architecture" | "productized_engagement" | "other" | null;
+    project_type:
+      | "legacy_modernization"
+      | "cloud_architecture"
+      | "productized_engagement"
+      | "other"
+      | null;
     is_recurring_revenue: boolean | null;
   };
 };
@@ -30,7 +39,11 @@ export async function extractLeadQualification(
   const message = rawMessage.slice(0, 10000);
 
   try {
-    logger({ level: "info", service: "OpenAI_Service", message: "Starting structured extraction request." });
+    logger({
+      level: "info",
+      service: "OpenAI_Service",
+      message: "Starting structured extraction request.",
+    });
 
     const openai = new OpenAI({ apiKey });
 
@@ -62,12 +75,18 @@ CRITICAL INSTRUCTIONS:
             properties: {
               triage_category: {
                 type: "string",
-                enum: ["sales_lead", "support_request", "general_inquiry", "spam_or_noise"],
+                enum: [
+                  "sales_lead",
+                  "support_request",
+                  "general_inquiry",
+                  "spam_or_noise",
+                ],
               },
               urgency: {
                 type: "string",
                 enum: ["low", "medium", "high"],
-                description: "Map strictly to temporal bounds: 'high' is within 7 days, 'medium' is within 30 days, 'low' is greater than 30 days or unspecified."
+                description:
+                  "Map strictly to temporal bounds: 'high' is within 7 days, 'medium' is within 30 days, 'low' is greater than 30 days or unspecified.",
               },
               lead_pain_point: {
                 type: ["string", "null"],
@@ -76,7 +95,8 @@ CRITICAL INSTRUCTIONS:
               },
               confidence_score: {
                 type: "number",
-                description: "A float between 0.0 and 1.0 representing extraction certainty.",
+                description:
+                  "A float between 0.0 and 1.0 representing extraction certainty.",
               },
               extracted_entities: {
                 type: "object",
@@ -101,13 +121,21 @@ CRITICAL INSTRUCTIONS:
                   },
                   project_type: {
                     type: ["string", "null"],
-                    enum: ["legacy_modernization", "cloud_architecture", "productized_engagement", "other", null],
-                    description: "Categorize the core nature of the work requested."
+                    enum: [
+                      "legacy_modernization",
+                      "cloud_architecture",
+                      "productized_engagement",
+                      "other",
+                      null,
+                    ],
+                    description:
+                      "Categorize the core nature of the work requested.",
                   },
                   is_recurring_revenue: {
                     type: ["boolean", "null"],
-                    description: "True if the context implies a monthly/annual recurring contract or retainer. False if flat fee. Null if unspecified."
-                  }
+                    description:
+                      "True if the context implies a monthly/annual recurring contract or retainer. False if flat fee. Null if unspecified.",
+                  },
                 },
                 required: [
                   "estimated_budget",
@@ -141,22 +169,31 @@ CRITICAL INSTRUCTIONS:
 
     const extraction = JSON.parse(rawContent) as LeadExtraction;
 
-    logger({ level: "info", service: "OpenAI_Service", message: "Structured extraction completed successfully." });
+    logger({
+      level: "info",
+      service: "OpenAI_Service",
+      message: "Structured extraction completed successfully.",
+    });
 
     return extraction;
   } catch (err: unknown) {
     if (err instanceof OpenAI.APIError) {
-      if (err.code === 'content_policy_violation' || err.code === 'context_length_exceeded') {
+      if (
+        err.code === "content_policy_violation" ||
+        err.code === "context_length_exceeded"
+      ) {
         throw new Error(`IGNORE_LEAD: ${err.message}`);
       }
     }
 
-    const errorInstance = err instanceof Error ? err : new Error("Unknown OpenAI extraction error");
-    logger({ 
-      level: "error", 
-      service: "OpenAI_Service", 
+    const errorInstance = err instanceof Error
+      ? err
+      : new Error("Unknown OpenAI extraction error");
+    logger({
+      level: "error",
+      service: "OpenAI_Service",
       message: errorInstance.message,
-      context: { stack: errorInstance.stack }
+      context: { stack: errorInstance.stack },
     });
     throw errorInstance;
   }

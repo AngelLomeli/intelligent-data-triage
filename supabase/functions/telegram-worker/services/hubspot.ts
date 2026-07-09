@@ -119,23 +119,37 @@ async function parseJsonResponse<T>(response: Response): Promise<T> {
 async function executeWithConflictResolution(
   createCall: () => Promise<Response>,
   fallbackSearchCall: () => Promise<Response>,
-  entityName: string
+  entityName: string,
 ): Promise<Response | string> {
   const createResponse = await createCall();
 
   if (createResponse.status === 409) {
-    logger({ level: "warn", service: "HubSpot_Service", message: `${entityName} Create Conflict (409). Re-running search.` });
+    logger({
+      level: "warn",
+      service: "HubSpot_Service",
+      message: `${entityName} Create Conflict (409). Re-running search.`,
+    });
     const fallbackSearchResponse = await fallbackSearchCall();
 
     if (fallbackSearchResponse.ok) {
-      const fallbackSearchData = await parseJsonResponse<HubSpotSearchResponse>(fallbackSearchResponse);
+      const fallbackSearchData = await parseJsonResponse<HubSpotSearchResponse>(
+        fallbackSearchResponse,
+      );
       if (fallbackSearchData.results && fallbackSearchData.results.length > 0) {
         const resolvedId = fallbackSearchData.results[0].id;
-        logger({ level: "info", service: "HubSpot_Service", message: `Successfully resolved ${entityName.toLowerCase()} ID from 409 fallback search.`, context: { resolvedId } });
+        logger({
+          level: "info",
+          service: "HubSpot_Service",
+          message:
+            `Successfully resolved ${entityName.toLowerCase()} ID from 409 fallback search.`,
+          context: { resolvedId },
+        });
         return resolvedId;
       }
     }
-    throw new Error(`Failed to resolve ${entityName} record via 409 fallback search.`);
+    throw new Error(
+      `Failed to resolve ${entityName} record via 409 fallback search.`,
+    );
   }
 
   return createResponse;
@@ -143,7 +157,7 @@ async function executeWithConflictResolution(
 
 function computeCloseDate(urgency: "low" | "medium" | "high"): string {
   const date = new Date();
-  
+
   if (urgency === "high") {
     date.setDate(date.getDate() + 7);
   } else if (urgency === "medium") {
@@ -155,7 +169,7 @@ function computeCloseDate(urgency: "low" | "medium" | "high"): string {
   // Set to midnight UTC for clean CRM formatting
   date.setUTCHours(0, 0, 0, 0);
 
-  return date.toISOString().split('T')[0];
+  return date.toISOString().split("T")[0];
 }
 
 async function ensureHubSpotContact(
@@ -185,19 +199,42 @@ async function ensureHubSpotContact(
     });
 
     if (searchResponse.ok) {
-      const searchData = await parseJsonResponse<HubSpotSearchResponse>(searchResponse);
+      const searchData = await parseJsonResponse<HubSpotSearchResponse>(
+        searchResponse,
+      );
       if (searchData.results && searchData.results.length > 0) {
         contactId = searchData.results[0].id;
-        logger({ level: "info", service: "HubSpot_Service", message: `Existing contact found.`, context: { contactId } });
+        logger({
+          level: "info",
+          service: "HubSpot_Service",
+          message: `Existing contact found.`,
+          context: { contactId },
+        });
       } else {
-        logger({ level: "info", service: "HubSpot_Service", message: `No existing contact found in search index.` });
+        logger({
+          level: "info",
+          service: "HubSpot_Service",
+          message: `No existing contact found in search index.`,
+        });
       }
     } else {
-      logger({ level: "warn", service: "HubSpot_Service", message: `Contact search unavailable or unindexed for property ${targetProperty}. Proceeding with contact creation fallback.` });
+      logger({
+        level: "warn",
+        service: "HubSpot_Service",
+        message:
+          `Contact search unavailable or unindexed for property ${targetProperty}. Proceeding with contact creation fallback.`,
+      });
     }
   } catch (err: unknown) {
-    const errorInstance = err instanceof Error ? err : new Error("Unknown HubSpot search error");
-    logger({ level: "error", service: "HubSpot_Service", message: errorInstance.message, context: { stack: errorInstance.stack } });
+    const errorInstance = err instanceof Error
+      ? err
+      : new Error("Unknown HubSpot search error");
+    logger({
+      level: "error",
+      service: "HubSpot_Service",
+      message: errorInstance.message,
+      context: { stack: errorInstance.stack },
+    });
   }
 
   if (!contactId) {
@@ -216,17 +253,19 @@ async function ensureHubSpotContact(
     }
 
     const result = await executeWithConflictResolution(
-      () => fetchWithRetry(`${baseUrl}/contacts`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ properties: contactProperties }),
-      }),
-      () => fetchWithRetry(`${baseUrl}/contacts/search`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(searchPayload),
-      }),
-      "Contact"
+      () =>
+        fetchWithRetry(`${baseUrl}/contacts`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ properties: contactProperties }),
+        }),
+      () =>
+        fetchWithRetry(`${baseUrl}/contacts/search`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(searchPayload),
+        }),
+      "Contact",
     );
 
     if (typeof result === "string") {
@@ -237,14 +276,26 @@ async function ensureHubSpotContact(
 
     if (!createContactResponse.ok) {
       const errorText = await createContactResponse.text();
-      logger({ level: "error", service: "HubSpot_Service", message: "Contact Create Rejection", context: { errorText } });
+      logger({
+        level: "error",
+        service: "HubSpot_Service",
+        message: "Contact Create Rejection",
+        context: { errorText },
+      });
       throw new Error("Failed to create Contact record in HubSpot");
     }
 
-    const createContactData = await parseJsonResponse<HubSpotCreateResponse>(createContactResponse);
+    const createContactData = await parseJsonResponse<HubSpotCreateResponse>(
+      createContactResponse,
+    );
 
     contactId = createContactData.id;
-    logger({ level: "info", service: "HubSpot_Service", message: "Contact created successfully.", context: { contactId } });
+    logger({
+      level: "info",
+      service: "HubSpot_Service",
+      message: "Contact created successfully.",
+      context: { contactId },
+    });
   }
 
   return contactId;
@@ -273,34 +324,48 @@ async function ensureHubSpotCompany(
       }],
     };
 
-    const searchCompanyResponse = await fetchWithRetry(`${baseUrl}/companies/search`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(searchCompanyPayload),
-    });
+    const searchCompanyResponse = await fetchWithRetry(
+      `${baseUrl}/companies/search`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify(searchCompanyPayload),
+      },
+    );
 
     if (!searchCompanyResponse.ok) {
-      throw new Error(`Failed to search Company record in HubSpot. Status: ${searchCompanyResponse.status}`);
+      throw new Error(
+        `Failed to search Company record in HubSpot. Status: ${searchCompanyResponse.status}`,
+      );
     }
 
-    const searchCompanyData = await parseJsonResponse<HubSpotSearchResponse>(searchCompanyResponse);
+    const searchCompanyData = await parseJsonResponse<HubSpotSearchResponse>(
+      searchCompanyResponse,
+    );
 
     if (searchCompanyData.results && searchCompanyData.results.length > 0) {
       companyId = searchCompanyData.results[0].id;
-      logger({ level: "info", service: "HubSpot_Service", message: "Existing company found.", context: { companyId } });
+      logger({
+        level: "info",
+        service: "HubSpot_Service",
+        message: "Existing company found.",
+        context: { companyId },
+      });
     } else {
       const result = await executeWithConflictResolution(
-        () => fetchWithRetry(`${baseUrl}/companies`, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({ properties: { name: extractedCompany } }),
-        }),
-        () => fetchWithRetry(`${baseUrl}/companies/search`, {
-          method: "POST",
-          headers,
-          body: JSON.stringify(searchCompanyPayload),
-        }),
-        "Company"
+        () =>
+          fetchWithRetry(`${baseUrl}/companies`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ properties: { name: extractedCompany } }),
+          }),
+        () =>
+          fetchWithRetry(`${baseUrl}/companies/search`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify(searchCompanyPayload),
+          }),
+        "Company",
       );
 
       if (typeof result === "string") {
@@ -310,17 +375,39 @@ async function ensureHubSpotCompany(
       const createCompanyResponse = result;
 
       if (createCompanyResponse.ok) {
-        const companyData = await parseJsonResponse<HubSpotCreateResponse>(createCompanyResponse);
+        const companyData = await parseJsonResponse<HubSpotCreateResponse>(
+          createCompanyResponse,
+        );
         companyId = companyData.id;
-        logger({ level: "info", service: "HubSpot_Service", message: "Company created successfully.", context: { companyId } });
+        logger({
+          level: "info",
+          service: "HubSpot_Service",
+          message: "Company created successfully.",
+          context: { companyId },
+        });
       } else {
-        logger({ level: "warn", service: "HubSpot_Service", message: "API rejected company creation.", context: { status: createCompanyResponse.status } });
-        throw new Error(`Failed to create Company record in HubSpot. Status: ${createCompanyResponse.status}`);
+        logger({
+          level: "warn",
+          service: "HubSpot_Service",
+          message: "API rejected company creation.",
+          context: { status: createCompanyResponse.status },
+        });
+        throw new Error(
+          `Failed to create Company record in HubSpot. Status: ${createCompanyResponse.status}`,
+        );
       }
     }
   } catch (err: unknown) {
-    const errorInstance = err instanceof Error ? err : new Error("Unknown HubSpot company error");
-    logger({ level: "error", service: "HubSpot_Service", message: `Failed to process company lookup or creation. ${errorInstance.message}`, context: { stack: errorInstance.stack } });
+    const errorInstance = err instanceof Error
+      ? err
+      : new Error("Unknown HubSpot company error");
+    logger({
+      level: "error",
+      service: "HubSpot_Service",
+      message:
+        `Failed to process company lookup or creation. ${errorInstance.message}`,
+      context: { stack: errorInstance.stack },
+    });
     throw errorInstance;
   }
 
@@ -356,7 +443,8 @@ Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
   `.trim();
 
   if (args.attachmentUrl) {
-    enrichedDescription += `\n\nAttachment: [View securely in Supabase](${args.attachmentUrl})`;
+    enrichedDescription +=
+      `\n\nAttachment: [View securely in Supabase](${args.attachmentUrl})`;
   }
 
   const dealName = extraction.extracted_entities.company_name
@@ -366,9 +454,10 @@ Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
   const computedCloseDate = computeCloseDate(
     extraction.urgency,
   );
-  const dealAmount = typeof extraction.extracted_entities.estimated_budget === 'number' 
-  ? extraction.extracted_entities.estimated_budget.toString()
-  : undefined;
+  const dealAmount =
+    typeof extraction.extracted_entities.estimated_budget === "number"
+      ? extraction.extracted_entities.estimated_budget.toString()
+      : undefined;
 
   const dealAssociations: DealPayload["associations"] = [{
     to: { id: contactId },
@@ -400,7 +489,8 @@ Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
       telegram_chat_id: args.telegramChatId,
       telegram_message_id: args.messageId,
       tech_stack: tags,
-      estimated_timeline: extraction.extracted_entities.estimated_timeline ?? undefined,
+      estimated_timeline: extraction.extracted_entities.estimated_timeline ??
+        undefined,
       is_recurring_revenue: extraction.extracted_entities.is_recurring_revenue,
       urgency: extraction.urgency,
     },
@@ -415,13 +505,25 @@ Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
 
   if (!createDealResponse.ok) {
     const errorText = await createDealResponse.text();
-    logger({ level: "error", service: "HubSpot_Service", message: "API Rejection", context: { errorText } });
+    logger({
+      level: "error",
+      service: "HubSpot_Service",
+      message: "API Rejection",
+      context: { errorText },
+    });
     throw new Error("Failed to create Deal in HubSpot");
   }
 
-  const createDealData = await parseJsonResponse<HubSpotCreateResponse>(createDealResponse);
+  const createDealData = await parseJsonResponse<HubSpotCreateResponse>(
+    createDealResponse,
+  );
   const crmDealId = createDealData.id;
-  logger({ level: "info", service: "HubSpot_Service", message: "Deal created successfully.", context: { crmDealId } });
+  logger({
+    level: "info",
+    service: "HubSpot_Service",
+    message: "Deal created successfully.",
+    context: { crmDealId },
+  });
 
   return crmDealId;
 }
@@ -451,7 +553,8 @@ Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
   `.trim();
 
   if (args.attachmentUrl) {
-    enrichedDescription += `\n\nAttachment: [View securely in Supabase](${args.attachmentUrl})`;
+    enrichedDescription +=
+      `\n\nAttachment: [View securely in Supabase](${args.attachmentUrl})`;
   }
 
   const subject = extraction.extracted_entities.company_name
@@ -482,8 +585,8 @@ Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
 
   const ticketPayload: TicketPayload = {
     properties: {
-      hs_pipeline: "0", 
-      hs_pipeline_stage: "1", 
+      hs_pipeline: "0",
+      hs_pipeline_stage: "1",
       hs_ticket_priority: ticketPriority,
       subject: subject,
       content: enrichedDescription,
@@ -502,13 +605,25 @@ Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
 
   if (!createTicketResponse.ok) {
     const errorText = await createTicketResponse.text();
-    logger({ level: "error", service: "HubSpot_Service", message: "API Rejection", context: { errorText } });
+    logger({
+      level: "error",
+      service: "HubSpot_Service",
+      message: "API Rejection",
+      context: { errorText },
+    });
     throw new Error("Failed to create Ticket in HubSpot");
   }
 
-  const createTicketData = await parseJsonResponse<HubSpotCreateResponse>(createTicketResponse);
+  const createTicketData = await parseJsonResponse<HubSpotCreateResponse>(
+    createTicketResponse,
+  );
   const crmTicketId = createTicketData.id;
-  logger({ level: "info", service: "HubSpot_Service", message: "Ticket created successfully.", context: { crmTicketId } });
+  logger({
+    level: "info",
+    service: "HubSpot_Service",
+    message: "Ticket created successfully.",
+    context: { crmTicketId },
+  });
 
   return crmTicketId;
 }
@@ -516,10 +631,25 @@ Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
 export async function syncLeadToHubSpot(
   args: SyncLeadToHubSpotArgs,
 ): Promise<SyncLeadToHubSpotResult> {
-    const { accessToken, baseUrl, telegramUserId, telegramChatId, messageId, username, extraction, hubspotDefaultOwnerId, attachmentUrl } = args;
+  const {
+    accessToken,
+    baseUrl,
+    telegramUserId,
+    telegramChatId,
+    messageId,
+    username,
+    extraction,
+    hubspotDefaultOwnerId,
+    attachmentUrl,
+  } = args;
 
   try {
-    logger({ level: "info", service: "HubSpot_Service", message: "Starting CRM sync.", context: { telegramUserId } });
+    logger({
+      level: "info",
+      service: "HubSpot_Service",
+      message: "Starting CRM sync.",
+      context: { telegramUserId },
+    });
 
     const headers = {
       Authorization: `Bearer ${accessToken}`,
@@ -541,7 +671,7 @@ export async function syncLeadToHubSpot(
     });
 
     let crmObjectId: string | null = null;
-    
+
     if (extraction.triage_category === "support_request") {
       crmObjectId = await createHubSpotTicket({
         headers,
@@ -572,11 +702,23 @@ export async function syncLeadToHubSpot(
       });
     }
 
-    logger({ level: "info", service: "HubSpot_Service", message: "CRM sync completed successfully.", context: { telegramUserId } });
+    logger({
+      level: "info",
+      service: "HubSpot_Service",
+      message: "CRM sync completed successfully.",
+      context: { telegramUserId },
+    });
     return { crmDealId: crmObjectId };
   } catch (err: unknown) {
-    const errorInstance = err instanceof Error ? err : new Error("Unknown HubSpot sync error");
-    logger({ level: "error", service: "HubSpot_Service", message: errorInstance.message, context: { stack: errorInstance.stack } });
+    const errorInstance = err instanceof Error
+      ? err
+      : new Error("Unknown HubSpot sync error");
+    logger({
+      level: "error",
+      service: "HubSpot_Service",
+      message: errorInstance.message,
+      context: { stack: errorInstance.stack },
+    });
     throw errorInstance;
   }
 }

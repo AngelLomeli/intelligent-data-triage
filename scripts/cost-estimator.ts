@@ -7,7 +7,9 @@
 
 const args = Deno.args;
 if (args.length !== 1) {
-  console.error("Usage: deno run scripts/cost-estimator.ts <monthly_lead_volume>");
+  console.error(
+    "Usage: deno run scripts/cost-estimator.ts <monthly_lead_volume>",
+  );
   Deno.exit(1);
 }
 
@@ -57,8 +59,10 @@ const totalInvocations = monthlyLeads * 2;
 let supabaseOverageCost = 0;
 
 if (totalInvocations > SUPABASE_EDGE_FUNCTION_FREE_QUOTA) {
-  const overageInvocations = totalInvocations - SUPABASE_EDGE_FUNCTION_FREE_QUOTA;
-  supabaseOverageCost += (overageInvocations / 1_000_000) * SUPABASE_EDGE_FUNCTION_OVERAGE_COST_PER_1M;
+  const overageInvocations = totalInvocations -
+    SUPABASE_EDGE_FUNCTION_FREE_QUOTA;
+  supabaseOverageCost += (overageInvocations / 1_000_000) *
+    SUPABASE_EDGE_FUNCTION_OVERAGE_COST_PER_1M;
 }
 
 // B. Database Storage (Projected at Month 12 for a run-rate estimate)
@@ -70,10 +74,12 @@ if (projectedDbSize12Mo > SUPABASE_DB_FREE_QUOTA_GB) {
 }
 
 // C. Object Storage (Projected at Month 12)
-const monthlyStorageGrowthGB = (monthlyLeads * PCT_WITH_ATTACHMENT * AVG_ATTACHMENT_SIZE_MB) / 1000;
+const monthlyStorageGrowthGB =
+  (monthlyLeads * PCT_WITH_ATTACHMENT * AVG_ATTACHMENT_SIZE_MB) / 1000;
 const projectedStorageSize12Mo = monthlyStorageGrowthGB * 12;
 if (projectedStorageSize12Mo > SUPABASE_STORAGE_FREE_QUOTA_GB) {
-  const overageGB = (projectedStorageSize12Mo - SUPABASE_STORAGE_FREE_QUOTA_GB) / 12;
+  const overageGB =
+    (projectedStorageSize12Mo - SUPABASE_STORAGE_FREE_QUOTA_GB) / 12;
   supabaseOverageCost += overageGB * SUPABASE_STORAGE_OVERAGE_COST_PER_GB;
 }
 
@@ -89,20 +95,42 @@ const tco = totalLlmCost + totalSupabaseCost;
 // === Reporting ===
 
 console.log(`\n=========================================`);
-console.log(` IDTP Cost Projection (${monthlyLeads.toLocaleString()} leads/mo)`);
+console.log(
+  ` IDTP Cost Projection (${monthlyLeads.toLocaleString()} leads/mo)`,
+);
 console.log(`=========================================\n`);
 
 console.log(`[OpenAI gpt-5.4-mini]`);
-console.log(` - Input Tokens:  ${totalInputTokens.toLocaleString()}  ($${llmInputCost.toFixed(2)})`);
-console.log(` - Output Tokens: ${totalOutputTokens.toLocaleString()}  ($${llmOutputCost.toFixed(2)})`);
+console.log(
+  ` - Input Tokens:  ${totalInputTokens.toLocaleString()}  ($${
+    llmInputCost.toFixed(2)
+  })`,
+);
+console.log(
+  ` - Output Tokens: ${totalOutputTokens.toLocaleString()}  ($${
+    llmOutputCost.toFixed(2)
+  })`,
+);
 console.log(` - Subtotal:      $${totalLlmCost.toFixed(2)}\n`);
 
 console.log(`[Supabase Infrastructure]`);
 console.log(` - Base Pro Tier: $${SUPABASE_BASE_COST.toFixed(2)}`);
-console.log(` - Edge Invocations: ${totalInvocations.toLocaleString()} / ${SUPABASE_EDGE_FUNCTION_FREE_QUOTA.toLocaleString()} limit`);
-console.log(` - 12-Mo DB Projection: ${projectedDbSize12Mo.toFixed(2)}GB / ${SUPABASE_DB_FREE_QUOTA_GB}GB limit`);
-console.log(` - 12-Mo Storage Projection: ${projectedStorageSize12Mo.toFixed(2)}GB / ${SUPABASE_STORAGE_FREE_QUOTA_GB}GB limit`);
-console.log(` - Est. Monthly Overages (Run-Rate): $${supabaseOverageCost.toFixed(2)}`);
+console.log(
+  ` - Edge Invocations: ${totalInvocations.toLocaleString()} / ${SUPABASE_EDGE_FUNCTION_FREE_QUOTA.toLocaleString()} limit`,
+);
+console.log(
+  ` - 12-Mo DB Projection: ${
+    projectedDbSize12Mo.toFixed(2)
+  }GB / ${SUPABASE_DB_FREE_QUOTA_GB}GB limit`,
+);
+console.log(
+  ` - 12-Mo Storage Projection: ${
+    projectedStorageSize12Mo.toFixed(2)
+  }GB / ${SUPABASE_STORAGE_FREE_QUOTA_GB}GB limit`,
+);
+console.log(
+  ` - Est. Monthly Overages (Run-Rate): $${supabaseOverageCost.toFixed(2)}`,
+);
 console.log(` - Subtotal:      $${totalSupabaseCost.toFixed(2)}\n`);
 
 console.log(`=========================================`);
@@ -116,8 +144,14 @@ console.log(` - LLM Usage:                 $${totalLlmCost.toFixed(2)}`);
 console.log(` - Make.com Total:            ~$${totalMakeCost.toFixed(2)}`);
 
 if (tco < totalMakeCost) {
-    console.log(`\n -> IDTP saves you ~$${(totalMakeCost - tco).toFixed(2)} per month at this volume.`);
+  console.log(
+    `\n -> IDTP saves you ~$${
+      (totalMakeCost - tco).toFixed(2)
+    } per month at this volume.`,
+  );
 } else {
-    console.log(`\n -> At very low volumes, Supabase's flat $25 tier is slightly more expensive, but buys enterprise resilience.`);
+  console.log(
+    `\n -> At very low volumes, Supabase's flat $25 tier is slightly more expensive, but buys enterprise resilience.`,
+  );
 }
 console.log(`\n`);

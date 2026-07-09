@@ -1,6 +1,6 @@
 /**
  * HubSpot Custom Property Provisioning Script
- * 
+ *
  * Run with:
  * deno run --allow-net --allow-env scripts/setup-hubspot.ts
  */
@@ -22,7 +22,9 @@ type HubSpotProperty = {
   groupName: string;
   description?: string;
   hasUniqueValue?: boolean;
-  options?: Array<{ label: string; value: string; displayOrder: number; hidden: boolean }>;
+  options?: Array<
+    { label: string; value: string; displayOrder: number; hidden: boolean }
+  >;
 };
 
 const CONTACT_PROPERTIES: HubSpotProperty[] = [
@@ -107,21 +109,29 @@ const TICKET_PROPERTIES: HubSpotProperty[] = [
   },
 ];
 
-async function ensureProperty(objectType: "contacts" | "deals" | "tickets", property: HubSpotProperty) {
+async function ensureProperty(
+  objectType: "contacts" | "deals" | "tickets",
+  property: HubSpotProperty,
+) {
   console.log(`Checking ${objectType} property: ${property.name}...`);
-  
+
   const headers = {
     "Authorization": `Bearer ${HUBSPOT_ACCESS_TOKEN}`,
     "Content-Type": "application/json",
   };
 
-  const getResponse = await fetch(`${BASE_URL}/${objectType}/${property.name}`, {
-    method: "GET",
-    headers,
-  });
+  const getResponse = await fetch(
+    `${BASE_URL}/${objectType}/${property.name}`,
+    {
+      method: "GET",
+      headers,
+    },
+  );
 
   if (getResponse.ok) {
-    console.log(`✅ Property ${property.name} already exists for ${objectType}.`);
+    console.log(
+      `✅ Property ${property.name} already exists for ${objectType}.`,
+    );
     return;
   }
 
@@ -134,10 +144,14 @@ async function ensureProperty(objectType: "contacts" | "deals" | "tickets", prop
     });
 
     if (createResponse.ok) {
-      console.log(`✅ Successfully created property ${property.name} for ${objectType}.`);
+      console.log(
+        `✅ Successfully created property ${property.name} for ${objectType}.`,
+      );
     } else {
       const errorText = await createResponse.text();
-      console.error(`❌ Failed to create property ${property.name}: ${errorText}`);
+      console.error(
+        `❌ Failed to create property ${property.name}: ${errorText}`,
+      );
     }
   } else {
     const errorText = await getResponse.text();
@@ -147,7 +161,7 @@ async function ensureProperty(objectType: "contacts" | "deals" | "tickets", prop
 
 async function main() {
   console.log("Starting HubSpot Custom Property Provisioning...");
-  
+
   console.log("\n--- Contact Properties ---");
   for (const prop of CONTACT_PROPERTIES) {
     await ensureProperty("contacts", prop);

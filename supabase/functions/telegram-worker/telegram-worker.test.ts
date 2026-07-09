@@ -19,7 +19,9 @@ function setupWorkerEnvironment() {
   const LOCAL_SERVICE_KEY = Deno.env.get("TEST_SUPABASE_SERVICE_ROLE_KEY");
 
   if (!LOCAL_SERVICE_KEY) {
-    throw new Error("Missing TEST_SUPABASE_SERVICE_ROLE_KEY. Ensure your local .env is loaded during tests.");
+    throw new Error(
+      "Missing TEST_SUPABASE_SERVICE_ROLE_KEY. Ensure your local .env is loaded during tests.",
+    );
   }
 
   Deno.env.set("INTERNAL_WEBHOOK_SECRET", "secure-internal-token");
@@ -49,7 +51,7 @@ function setupWorkerEnvironment() {
 let activeBackgroundTask: Promise<unknown> | null = null;
 
 if (!("EdgeRuntime" in globalThis)) {
-  (globalThis as any).EdgeRuntime = {
+  (globalThis as Record<string, unknown>).EdgeRuntime = {
     waitUntil: (promise: Promise<unknown>) => {
       activeBackgroundTask = promise; // Trap the promise instead of firing it into the void
     },
@@ -65,7 +67,11 @@ Deno.test("Worker Router - Rejects Unauthorized Webhook Pings", async (): Promis
         "Content-Type": "application/json",
         "x-internal-webhook-secret": "wrong-token",
       },
-      body: JSON.stringify({ type: "WAKE_UP", table: "telegram_leads", timestamp: new Date().toISOString() }),
+      body: JSON.stringify({
+        type: "WAKE_UP",
+        table: "telegram_leads",
+        timestamp: new Date().toISOString(),
+      }),
     });
     const response = await WorkerRouter.fetch(request);
     assertEquals(response.status, 401);
@@ -78,8 +84,15 @@ Deno.test("Worker Router - Processes Lead, Hits APIs, and Updates DB", async ():
   const { testDbClient, originalFetch, teardown } = setupWorkerEnvironment();
   let testRowId: string | null = null;
 
-  globalThis.fetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+  globalThis.fetch = (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const url = typeof input === "string"
+      ? input
+      : input instanceof URL
+      ? input.toString()
+      : input.url;
 
     if (url.includes("127.0.0.1:54321") || url.includes("localhost:54321")) {
       return originalFetch(input, init);
@@ -96,15 +109,20 @@ Deno.test("Worker Router - Processes Lead, Hits APIs, and Updates DB", async ():
           estimated_timeline: "ASAP",
           company_name: "Test Corp",
           technical_tags: ["Supabase"],
-          project_type: "cloud_architecture"
+          project_type: "cloud_architecture",
         },
       };
-      return Promise.resolve(new Response(JSON.stringify({
-        choices: [{ message: { content: JSON.stringify(mockExtraction) } }]
-      }), { 
-        status: 200,
-        headers: { "Content-Type": "application/json" }
-      }));
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: JSON.stringify(mockExtraction) } }],
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          },
+        ),
+      );
     }
 
     if (url.includes("api.hubapi.com")) {
@@ -112,21 +130,31 @@ Deno.test("Worker Router - Processes Lead, Hits APIs, and Updates DB", async ():
         const payload = JSON.parse(init.body as string);
         const closeDateStr = payload.properties.closedate;
         const d = new Date(closeDateStr);
-        const diffDays = (d.getTime() - new Date().getTime()) / (1000 * 3600 * 24);
-        
+        const diffDays = (d.getTime() - new Date().getTime()) /
+          (1000 * 3600 * 24);
+
         if (diffDays < 6 || diffDays > 8) {
-          throw new Error(`[Strict Mock Violation] Expected closedate ~7 days out for high urgency, got ${diffDays}`);
+          throw new Error(
+            `[Strict Mock Violation] Expected closedate ~7 days out for high urgency, got ${diffDays}`,
+          );
         }
         if (!/^\d{4}-\d{2}-\d{2}$/.test(closeDateStr)) {
-          throw new Error(`[Strict Mock Violation] Expected closedate to be YYYY-MM-DD, got ${closeDateStr}`);
+          throw new Error(
+            `[Strict Mock Violation] Expected closedate to be YYYY-MM-DD, got ${closeDateStr}`,
+          );
         }
       }
-      return Promise.resolve(new Response(
-        JSON.stringify({ id: "mock_deal_777" }),
-        { status: 200, headers: { "Content-Type": "application/json" }}));
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({ id: "mock_deal_777" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
     }
 
-    throw new Error(`[Strict Mock Violation] Unhandled network call to: ${url}`);
+    throw new Error(
+      `[Strict Mock Violation] Unhandled network call to: ${url}`,
+    );
   };
 
   try {
@@ -138,11 +166,11 @@ Deno.test("Worker Router - Processes Lead, Hits APIs, and Updates DB", async ():
         message_id: "101",
         username: "test_client",
         raw_message: "We have a 50k budget for cloud architecture ASAP.",
-        sync_status: "pending"
+        sync_status: "pending",
       })
       .select("id")
       .single();
-      
+
     if (seedError) throw seedError;
     testRowId = seedData.id;
 
@@ -152,7 +180,11 @@ Deno.test("Worker Router - Processes Lead, Hits APIs, and Updates DB", async ():
         "Content-Type": "application/json",
         "x-internal-webhook-secret": "secure-internal-token",
       },
-      body: JSON.stringify({ type: "WAKE_UP", table: "telegram_leads", timestamp: new Date().toISOString() }),
+      body: JSON.stringify({
+        type: "WAKE_UP",
+        table: "telegram_leads",
+        timestamp: new Date().toISOString(),
+      }),
     });
 
     const response = await WorkerRouter.fetch(request);
@@ -172,7 +204,6 @@ Deno.test("Worker Router - Processes Lead, Hits APIs, and Updates DB", async ():
     assertEquals(finalRecord?.sync_status, "synced");
     assertEquals(finalRecord?.crm_deal_id, "mock_deal_777");
     assertNotEquals(finalRecord?.extracted_entities, null);
-
   } finally {
     if (testRowId) {
       await testDbClient.from("telegram_leads").delete().eq("id", testRowId);
@@ -186,15 +217,22 @@ Deno.test("Worker Router - Circuit Breaker Tripping", async (): Promise<void> =>
   Deno.env.set("WORKER_TIMEOUT_MS", "50"); // Fast-forward circuit breaker
   let testRowId: string | null = null;
 
-  globalThis.fetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+  globalThis.fetch = (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const url = typeof input === "string"
+      ? input
+      : input instanceof URL
+      ? input.toString()
+      : input.url;
 
     if (url.includes("127.0.0.1:54321") || url.includes("localhost:54321")) {
       return originalFetch(input, init);
     }
-    
+
     // Simulate a hanging API call that takes longer than WORKER_TIMEOUT_MS
-    return new Promise(r => setTimeout(() => r(new Response()), 200)); 
+    return new Promise((r) => setTimeout(() => r(new Response()), 200));
   };
 
   try {
@@ -207,11 +245,11 @@ Deno.test("Worker Router - Circuit Breaker Tripping", async (): Promise<void> =>
         username: "test_client",
         raw_message: "This will trigger a timeout.",
         sync_status: "pending",
-        retry_count: 0
+        retry_count: 0,
       })
       .select("id")
       .single();
-      
+
     if (seedError) throw seedError;
     testRowId = seedData.id;
 
@@ -221,7 +259,11 @@ Deno.test("Worker Router - Circuit Breaker Tripping", async (): Promise<void> =>
         "Content-Type": "application/json",
         "x-internal-webhook-secret": "secure-internal-token",
       },
-      body: JSON.stringify({ type: "WAKE_UP", table: "telegram_leads", timestamp: new Date().toISOString() }),
+      body: JSON.stringify({
+        type: "WAKE_UP",
+        table: "telegram_leads",
+        timestamp: new Date().toISOString(),
+      }),
     });
 
     const response = await WorkerRouter.fetch(request);
@@ -241,7 +283,6 @@ Deno.test("Worker Router - Circuit Breaker Tripping", async (): Promise<void> =>
     assertEquals(finalRecord?.sync_status, "failed");
     assertEquals(finalRecord?.sync_error_log?.includes("timed out"), true);
     assertEquals(finalRecord?.retry_count, 1);
-
   } finally {
     if (testRowId) {
       await testDbClient.from("telegram_leads").delete().eq("id", testRowId);
@@ -254,8 +295,15 @@ Deno.test("Worker Router - Poison Pill Routing", async (): Promise<void> => {
   const { testDbClient, originalFetch, teardown } = setupWorkerEnvironment();
   let testRowId: string | null = null;
 
-  globalThis.fetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+  globalThis.fetch = (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const url = typeof input === "string"
+      ? input
+      : input instanceof URL
+      ? input.toString()
+      : input.url;
 
     if (url.includes("127.0.0.1:54321") || url.includes("localhost:54321")) {
       return originalFetch(input, init);
@@ -263,19 +311,26 @@ Deno.test("Worker Router - Poison Pill Routing", async (): Promise<void> => {
 
     if (url.includes("api.openai.com")) {
       // Mock an OpenAI content policy violation
-      return Promise.resolve(new Response(JSON.stringify({
-        error: {
-          message: "The message was filtered due to policy violations.",
-          type: "invalid_request_error",
-          code: "content_policy_violation"
-        }
-      }), { 
-        status: 400,
-        headers: { "Content-Type": "application/json" }
-      }));
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            error: {
+              message: "The message was filtered due to policy violations.",
+              type: "invalid_request_error",
+              code: "content_policy_violation",
+            },
+          }),
+          {
+            status: 400,
+            headers: { "Content-Type": "application/json" },
+          },
+        ),
+      );
     }
 
-    throw new Error(`[Strict Mock Violation] Unhandled network call to: ${url}`);
+    throw new Error(
+      `[Strict Mock Violation] Unhandled network call to: ${url}`,
+    );
   };
 
   try {
@@ -287,11 +342,11 @@ Deno.test("Worker Router - Poison Pill Routing", async (): Promise<void> => {
         message_id: "101",
         username: "test_client",
         raw_message: "Toxic message.",
-        sync_status: "pending"
+        sync_status: "pending",
       })
       .select("id")
       .single();
-      
+
     if (seedError) throw seedError;
     testRowId = seedData.id;
 
@@ -301,7 +356,11 @@ Deno.test("Worker Router - Poison Pill Routing", async (): Promise<void> => {
         "Content-Type": "application/json",
         "x-internal-webhook-secret": "secure-internal-token",
       },
-      body: JSON.stringify({ type: "WAKE_UP", table: "telegram_leads", timestamp: new Date().toISOString() }),
+      body: JSON.stringify({
+        type: "WAKE_UP",
+        table: "telegram_leads",
+        timestamp: new Date().toISOString(),
+      }),
     });
 
     const response = await WorkerRouter.fetch(request);
@@ -320,7 +379,6 @@ Deno.test("Worker Router - Poison Pill Routing", async (): Promise<void> => {
 
     assertEquals(finalRecord?.sync_status, "ignored");
     assertEquals(finalRecord?.sync_error_log?.includes("IGNORE_LEAD"), true);
-
   } finally {
     if (testRowId) {
       await testDbClient.from("telegram_leads").delete().eq("id", testRowId);
@@ -335,8 +393,15 @@ Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> =>
   let openaiCalled = false;
   let hubspotCalled = false;
 
-  globalThis.fetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+  globalThis.fetch = (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const url = typeof input === "string"
+      ? input
+      : input instanceof URL
+      ? input.toString()
+      : input.url;
 
     if (url.includes("127.0.0.1:54321") || url.includes("localhost:54321")) {
       return originalFetch(input, init);
@@ -355,38 +420,53 @@ Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> =>
           company_name: "Test Cache Corp",
           technical_tags: [],
           project_type: "other",
-          is_recurring_revenue: true
+          is_recurring_revenue: true,
         },
       };
-      return Promise.resolve(new Response(JSON.stringify({
-        choices: [{ message: { content: JSON.stringify(mockExtraction) } }]
-      }), { 
-        status: 200,
-        headers: { "Content-Type": "application/json" }
-      }));
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: JSON.stringify(mockExtraction) } }],
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          },
+        ),
+      );
     }
-    
+
     if (url.includes("api.hubapi.com")) {
       hubspotCalled = true;
       if (url.endsWith("/deals") && init?.body && init.method === "POST") {
         const payload = JSON.parse(init.body as string);
         const closeDateStr = payload.properties.closedate;
         const d = new Date(closeDateStr);
-        const diffDays = (d.getTime() - new Date().getTime()) / (1000 * 3600 * 24);
-        
+        const diffDays = (d.getTime() - new Date().getTime()) /
+          (1000 * 3600 * 24);
+
         if (diffDays < 6 || diffDays > 8) {
-          throw new Error(`[Strict Mock Violation] Expected closedate ~7 days out for high urgency, got ${diffDays}`);
+          throw new Error(
+            `[Strict Mock Violation] Expected closedate ~7 days out for high urgency, got ${diffDays}`,
+          );
         }
         if (!/^\d{4}-\d{2}-\d{2}$/.test(closeDateStr)) {
-          throw new Error(`[Strict Mock Violation] Expected closedate to be YYYY-MM-DD, got ${closeDateStr}`);
+          throw new Error(
+            `[Strict Mock Violation] Expected closedate to be YYYY-MM-DD, got ${closeDateStr}`,
+          );
         }
       }
-      return Promise.resolve(new Response(
-        JSON.stringify({ id: "mock_deal_cache" }),
-        { status: 200, headers: { "Content-Type": "application/json" }}));
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({ id: "mock_deal_cache" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
     }
 
-    throw new Error(`[Strict Mock Violation] Unhandled network call to: ${url}`);
+    throw new Error(
+      `[Strict Mock Violation] Unhandled network call to: ${url}`,
+    );
   };
 
   try {
@@ -411,13 +491,13 @@ Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> =>
             estimated_timeline: "ASAP",
             company_name: "Test Cache Corp",
             technical_tags: [],
-            project_type: "other"
+            project_type: "other",
           },
-        }
+        },
       })
       .select("id")
       .single();
-      
+
     if (seedError) throw seedError;
     testRowId = seedData.id;
 
@@ -427,7 +507,11 @@ Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> =>
         "Content-Type": "application/json",
         "x-internal-webhook-secret": "secure-internal-token",
       },
-      body: JSON.stringify({ type: "WAKE_UP", table: "telegram_leads", timestamp: new Date().toISOString() }),
+      body: JSON.stringify({
+        type: "WAKE_UP",
+        table: "telegram_leads",
+        timestamp: new Date().toISOString(),
+      }),
     });
 
     const response = await WorkerRouter.fetch(request);
@@ -436,7 +520,7 @@ Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> =>
     if (activeBackgroundTask) {
       await activeBackgroundTask;
     }
-    
+
     const { data: finalRecord, error: fetchError } = await testDbClient
       .from("telegram_leads")
       .select("*")
@@ -447,13 +531,17 @@ Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> =>
 
     assertEquals(finalRecord?.sync_status, "synced");
     assertEquals(finalRecord?.crm_deal_id, "mock_deal_cache");
-    assertEquals(openaiCalled, true, "OpenAI should have been called because schema_version was 1.0 (mismatch).");
+    assertEquals(
+      openaiCalled,
+      true,
+      "OpenAI should have been called because schema_version was 1.0 (mismatch).",
+    );
     assertEquals(hubspotCalled, true);
-    
+
     // Now test a valid v2.0 cache
     openaiCalled = false;
     hubspotCalled = false;
-    
+
     await testDbClient
       .from("telegram_leads")
       .update({
@@ -470,19 +558,23 @@ Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> =>
             company_name: "Test Cache Corp v2",
             technical_tags: [],
             project_type: "other",
-            is_recurring_revenue: false
+            is_recurring_revenue: false,
           },
-        }
+        },
       })
       .eq("id", testRowId);
-      
+
     const request2 = new Request("http://localhost/telegram-worker", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "x-internal-webhook-secret": "secure-internal-token",
       },
-      body: JSON.stringify({ type: "WAKE_UP", table: "telegram_leads", timestamp: new Date().toISOString() }),
+      body: JSON.stringify({
+        type: "WAKE_UP",
+        table: "telegram_leads",
+        timestamp: new Date().toISOString(),
+      }),
     });
 
     const response2 = await WorkerRouter.fetch(request2);
@@ -491,7 +583,7 @@ Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> =>
     if (activeBackgroundTask) {
       await activeBackgroundTask;
     }
-    
+
     const { data: finalRecord2, error: fetchError2 } = await testDbClient
       .from("telegram_leads")
       .select("*")
@@ -501,9 +593,12 @@ Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> =>
     if (fetchError2) throw fetchError2;
 
     assertEquals(finalRecord2?.sync_status, "synced");
-    assertEquals(openaiCalled, false, "OpenAI should NOT have been called because schema_version was 2.0 (match).");
+    assertEquals(
+      openaiCalled,
+      false,
+      "OpenAI should NOT have been called because schema_version was 2.0 (match).",
+    );
     assertEquals(hubspotCalled, true);
-
   } finally {
     if (testRowId) {
       await testDbClient.from("telegram_leads").delete().eq("id", testRowId);
@@ -518,8 +613,15 @@ Deno.test("Worker Router - Routes Support Requests to Tickets API", async (): Pr
   let dealsApiCalled = false;
   let ticketsApiCalled = false;
 
-  globalThis.fetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+  globalThis.fetch = (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const url = typeof input === "string"
+      ? input
+      : input instanceof URL
+      ? input.toString()
+      : input.url;
 
     if (url.includes("127.0.0.1:54321") || url.includes("localhost:54321")) {
       return originalFetch(input, init);
@@ -537,44 +639,63 @@ Deno.test("Worker Router - Routes Support Requests to Tickets API", async (): Pr
           company_name: null,
           technical_tags: [],
           project_type: null,
-          is_recurring_revenue: null
+          is_recurring_revenue: null,
         },
       };
-      return Promise.resolve(new Response(JSON.stringify({
-        choices: [{ message: { content: JSON.stringify(mockExtraction) } }]
-      }), { 
-        status: 200,
-        headers: { "Content-Type": "application/json" }
-      }));
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: JSON.stringify(mockExtraction) } }],
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          },
+        ),
+      );
     }
 
     if (url.includes("api.hubapi.com")) {
       if (url.endsWith("/deals") && init?.method === "POST") {
         dealsApiCalled = true;
       }
-      
+
       if (url.endsWith("/tickets") && init?.method === "POST") {
         ticketsApiCalled = true;
-        return Promise.resolve(new Response(
-          JSON.stringify({ id: "mock_ticket_123" }),
-          { status: 200, headers: { "Content-Type": "application/json" }}));
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ id: "mock_ticket_123" }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
       }
-      
+
       // Allow contacts search/create
       if (url.includes("/contacts")) {
-         return Promise.resolve(new Response(
-          JSON.stringify({ id: "mock_contact_123", results: [{ id: "mock_contact_123" }] }),
-          { status: 200, headers: { "Content-Type": "application/json" }}));
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: "mock_contact_123",
+              results: [{ id: "mock_contact_123" }],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
       }
       // Allow companies search/create
       if (url.includes("/companies")) {
-         return Promise.resolve(new Response(
-          JSON.stringify({ id: "mock_company_123", results: [] }),
-          { status: 200, headers: { "Content-Type": "application/json" }}));
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ id: "mock_company_123", results: [] }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
       }
     }
 
-    throw new Error(`[Strict Mock Violation] Unhandled network call to: ${url}`);
+    throw new Error(
+      `[Strict Mock Violation] Unhandled network call to: ${url}`,
+    );
   };
 
   try {
@@ -586,11 +707,11 @@ Deno.test("Worker Router - Routes Support Requests to Tickets API", async (): Pr
         message_id: "102",
         username: "test_client_support",
         raw_message: "I need help with my account.",
-        sync_status: "pending"
+        sync_status: "pending",
       })
       .select("id")
       .single();
-      
+
     if (seedError) throw seedError;
     testRowId = seedData.id;
 
@@ -600,7 +721,11 @@ Deno.test("Worker Router - Routes Support Requests to Tickets API", async (): Pr
         "Content-Type": "application/json",
         "x-internal-webhook-secret": "secure-internal-token",
       },
-      body: JSON.stringify({ type: "WAKE_UP", table: "telegram_leads", timestamp: new Date().toISOString() }),
+      body: JSON.stringify({
+        type: "WAKE_UP",
+        table: "telegram_leads",
+        timestamp: new Date().toISOString(),
+      }),
     });
 
     const response = await WorkerRouter.fetch(request);
@@ -609,7 +734,7 @@ Deno.test("Worker Router - Routes Support Requests to Tickets API", async (): Pr
     if (activeBackgroundTask) {
       await activeBackgroundTask;
     }
-    
+
     const { data: finalRecord, error: fetchError } = await testDbClient
       .from("telegram_leads")
       .select("*")
@@ -620,9 +745,16 @@ Deno.test("Worker Router - Routes Support Requests to Tickets API", async (): Pr
 
     assertEquals(finalRecord?.sync_status, "synced");
     assertEquals(finalRecord?.crm_deal_id, "mock_ticket_123");
-    assertEquals(dealsApiCalled, false, "Deals API should not be called for support requests.");
-    assertEquals(ticketsApiCalled, true, "Tickets API should be called for support requests.");
-
+    assertEquals(
+      dealsApiCalled,
+      false,
+      "Deals API should not be called for support requests.",
+    );
+    assertEquals(
+      ticketsApiCalled,
+      true,
+      "Tickets API should be called for support requests.",
+    );
   } finally {
     if (testRowId) {
       await testDbClient.from("telegram_leads").delete().eq("id", testRowId);
@@ -633,7 +765,7 @@ Deno.test("Worker Router - Routes Support Requests to Tickets API", async (): Pr
 
 Deno.test("Worker Router - Empty Queue Termination", async (): Promise<void> => {
   const { teardown } = setupWorkerEnvironment();
-  
+
   try {
     const request = new Request("http://localhost/telegram-worker", {
       method: "POST",
@@ -641,7 +773,11 @@ Deno.test("Worker Router - Empty Queue Termination", async (): Promise<void> => 
         "Content-Type": "application/json",
         "x-internal-webhook-secret": "secure-internal-token",
       },
-      body: JSON.stringify({ type: "WAKE_UP", table: "telegram_leads", timestamp: new Date().toISOString() }),
+      body: JSON.stringify({
+        type: "WAKE_UP",
+        table: "telegram_leads",
+        timestamp: new Date().toISOString(),
+      }),
     });
 
     const response = await WorkerRouter.fetch(request);
@@ -659,8 +795,15 @@ Deno.test("Worker Router - Low Confidence Discard", async (): Promise<void> => {
   const { testDbClient, originalFetch, teardown } = setupWorkerEnvironment();
   let testRowId: string | null = null;
 
-  globalThis.fetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+  globalThis.fetch = (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const url = typeof input === "string"
+      ? input
+      : input instanceof URL
+      ? input.toString()
+      : input.url;
 
     if (url.includes("127.0.0.1:54321") || url.includes("localhost:54321")) {
       return originalFetch(input, init);
@@ -678,18 +821,25 @@ Deno.test("Worker Router - Low Confidence Discard", async (): Promise<void> => {
           company_name: null,
           technical_tags: [],
           project_type: null,
-          is_recurring_revenue: null
+          is_recurring_revenue: null,
         },
       };
-      return Promise.resolve(new Response(JSON.stringify({
-        choices: [{ message: { content: JSON.stringify(mockExtraction) } }]
-      }), { 
-        status: 200,
-        headers: { "Content-Type": "application/json" }
-      }));
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: JSON.stringify(mockExtraction) } }],
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          },
+        ),
+      );
     }
 
-    throw new Error(`[Strict Mock Violation] Unhandled network call to: ${url}`);
+    throw new Error(
+      `[Strict Mock Violation] Unhandled network call to: ${url}`,
+    );
   };
 
   try {
@@ -701,11 +851,11 @@ Deno.test("Worker Router - Low Confidence Discard", async (): Promise<void> => {
         message_id: "103",
         username: "test_client",
         raw_message: "Some weird ambiguous message.",
-        sync_status: "pending"
+        sync_status: "pending",
       })
       .select("id")
       .single();
-      
+
     if (seedError) throw seedError;
     testRowId = seedData.id;
 
@@ -715,7 +865,11 @@ Deno.test("Worker Router - Low Confidence Discard", async (): Promise<void> => {
         "Content-Type": "application/json",
         "x-internal-webhook-secret": "secure-internal-token",
       },
-      body: JSON.stringify({ type: "WAKE_UP", table: "telegram_leads", timestamp: new Date().toISOString() }),
+      body: JSON.stringify({
+        type: "WAKE_UP",
+        table: "telegram_leads",
+        timestamp: new Date().toISOString(),
+      }),
     });
 
     const response = await WorkerRouter.fetch(request);
@@ -746,8 +900,15 @@ Deno.test("Worker Router - HubSpot 409 Conflict Resolution", async (): Promise<v
   let testRowId: string | null = null;
   let createContactCalls = 0;
 
-  globalThis.fetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+  globalThis.fetch = (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const url = typeof input === "string"
+      ? input
+      : input instanceof URL
+      ? input.toString()
+      : input.url;
 
     if (url.includes("127.0.0.1:54321") || url.includes("localhost:54321")) {
       return originalFetch(input, init);
@@ -765,35 +926,57 @@ Deno.test("Worker Router - HubSpot 409 Conflict Resolution", async (): Promise<v
           company_name: null,
           technical_tags: [],
           project_type: "other",
-          is_recurring_revenue: null
+          is_recurring_revenue: null,
         },
       };
-      return Promise.resolve(new Response(JSON.stringify({
-        choices: [{ message: { content: JSON.stringify(mockExtraction) } }]
-      }), { 
-        status: 200,
-        headers: { "Content-Type": "application/json" }
-      }));
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: JSON.stringify(mockExtraction) } }],
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          },
+        ),
+      );
     }
 
     if (url.includes("api.hubapi.com")) {
       if (url.endsWith("/contacts/search")) {
         if (createContactCalls === 0) {
-           return Promise.resolve(new Response(JSON.stringify({ results: [] }), { status: 200 }));
+          return Promise.resolve(
+            new Response(JSON.stringify({ results: [] }), { status: 200 }),
+          );
         } else {
-           return Promise.resolve(new Response(JSON.stringify({ results: [{ id: "recovered_contact_123" }] }), { status: 200 }));
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ results: [{ id: "recovered_contact_123" }] }),
+              { status: 200 },
+            ),
+          );
         }
       }
       if (url.endsWith("/contacts") && init?.method === "POST") {
         createContactCalls++;
-        return Promise.resolve(new Response(JSON.stringify({ message: "Contact already exists" }), { status: 409 }));
+        return Promise.resolve(
+          new Response(JSON.stringify({ message: "Contact already exists" }), {
+            status: 409,
+          }),
+        );
       }
       if (url.endsWith("/deals") && init?.method === "POST") {
-        return Promise.resolve(new Response(JSON.stringify({ id: "mock_deal_123" }), { status: 200 }));
+        return Promise.resolve(
+          new Response(JSON.stringify({ id: "mock_deal_123" }), {
+            status: 200,
+          }),
+        );
       }
     }
 
-    throw new Error(`[Strict Mock Violation] Unhandled network call to: ${url}`);
+    throw new Error(
+      `[Strict Mock Violation] Unhandled network call to: ${url}`,
+    );
   };
 
   try {
@@ -805,11 +988,11 @@ Deno.test("Worker Router - HubSpot 409 Conflict Resolution", async (): Promise<v
         message_id: "104",
         username: "test_client",
         raw_message: "Test message.",
-        sync_status: "pending"
+        sync_status: "pending",
       })
       .select("id")
       .single();
-      
+
     if (seedError) throw seedError;
     testRowId = seedData.id;
 
@@ -819,7 +1002,11 @@ Deno.test("Worker Router - HubSpot 409 Conflict Resolution", async (): Promise<v
         "Content-Type": "application/json",
         "x-internal-webhook-secret": "secure-internal-token",
       },
-      body: JSON.stringify({ type: "WAKE_UP", table: "telegram_leads", timestamp: new Date().toISOString() }),
+      body: JSON.stringify({
+        type: "WAKE_UP",
+        table: "telegram_leads",
+        timestamp: new Date().toISOString(),
+      }),
     });
 
     const response = await WorkerRouter.fetch(request);
@@ -850,13 +1037,20 @@ Deno.test("Worker Router - HubSpot 409 Conflict Resolution", async (): Promise<v
 Deno.test("Worker Router - Processes Media Attachments", async (): Promise<void> => {
   const { testDbClient, originalFetch, teardown } = setupWorkerEnvironment();
   Deno.env.set("TELEGRAM_BOT_TOKEN", "mock-bot-token");
-  
+
   let testRowId: string | null = null;
   let telegramGetFileCalled = false;
   let telegramDownloadCalled = false;
 
-  globalThis.fetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+  globalThis.fetch = (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const url = typeof input === "string"
+      ? input
+      : input instanceof URL
+      ? input.toString()
+      : input.url;
 
     if (url.includes("127.0.0.1:54321") || url.includes("localhost:54321")) {
       return originalFetch(input, init);
@@ -874,31 +1068,61 @@ Deno.test("Worker Router - Processes Media Attachments", async (): Promise<void>
           company_name: null,
           technical_tags: [],
           project_type: null,
-          is_recurring_revenue: null
+          is_recurring_revenue: null,
         },
       };
-      return Promise.resolve(new Response(JSON.stringify({
-        choices: [{ message: { content: JSON.stringify(mockExtraction) } }]
-      }), { status: 200, headers: { "Content-Type": "application/json" } }));
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: JSON.stringify(mockExtraction) } }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
     }
 
     if (url.includes("api.hubapi.com")) {
-      if (url.endsWith("/contacts/search")) return Promise.resolve(new Response(JSON.stringify({ results: [{ id: "mock_contact" }] }), { status: 200 }));
-      if (url.endsWith("/deals")) return Promise.resolve(new Response(JSON.stringify({ id: "mock_deal" }), { status: 200 }));
+      if (url.endsWith("/contacts/search")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ results: [{ id: "mock_contact" }] }), {
+            status: 200,
+          }),
+        );
+      }
+      if (url.endsWith("/deals")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ id: "mock_deal" }), { status: 200 }),
+        );
+      }
     }
 
     if (url.includes("api.telegram.org")) {
       if (url.includes("/getFile")) {
         telegramGetFileCalled = true;
-        return Promise.resolve(new Response(JSON.stringify({ ok: true, result: { file_path: "documents/test.pdf" } }), { status: 200 }));
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ok: true,
+              result: { file_path: "documents/test.pdf" },
+            }),
+            { status: 200 },
+          ),
+        );
       }
       if (url.includes("/file/bot")) {
         telegramDownloadCalled = true;
-        return Promise.resolve(new Response("mock file content", { status: 200, headers: { "Content-Type": "application/pdf" } }));
+        return Promise.resolve(
+          new Response("mock file content", {
+            status: 200,
+            headers: { "Content-Type": "application/pdf" },
+          }),
+        );
       }
     }
 
-    throw new Error(`[Strict Mock Violation] Unhandled network call to: ${url}`);
+    throw new Error(
+      `[Strict Mock Violation] Unhandled network call to: ${url}`,
+    );
   };
 
   try {
@@ -911,11 +1135,11 @@ Deno.test("Worker Router - Processes Media Attachments", async (): Promise<void>
         username: "test_client",
         raw_message: "Test message with file.",
         telegram_file_id: "mock_file_id_123",
-        sync_status: "pending"
+        sync_status: "pending",
       })
       .select("id")
       .single();
-      
+
     if (seedError) throw seedError;
     testRowId = seedData.id;
 
@@ -925,7 +1149,11 @@ Deno.test("Worker Router - Processes Media Attachments", async (): Promise<void>
         "Content-Type": "application/json",
         "x-internal-webhook-secret": "secure-internal-token",
       },
-      body: JSON.stringify({ type: "WAKE_UP", table: "telegram_leads", timestamp: new Date().toISOString() }),
+      body: JSON.stringify({
+        type: "WAKE_UP",
+        table: "telegram_leads",
+        timestamp: new Date().toISOString(),
+      }),
     });
 
     const response = await WorkerRouter.fetch(request);
@@ -934,7 +1162,7 @@ Deno.test("Worker Router - Processes Media Attachments", async (): Promise<void>
     if (activeBackgroundTask) {
       await activeBackgroundTask;
     }
-    
+
     const { data: finalRecord, error: fetchError } = await testDbClient
       .from("telegram_leads")
       .select("*")
@@ -949,7 +1177,9 @@ Deno.test("Worker Router - Processes Media Attachments", async (): Promise<void>
     assertEquals(telegramDownloadCalled, true);
   } finally {
     if (testRowId) {
-      await testDbClient.storage.from("lead_attachments").remove([`${testRowId}/test.pdf`]);
+      await testDbClient.storage.from("lead_attachments").remove([
+        `${testRowId}/test.pdf`,
+      ]);
       await testDbClient.from("telegram_leads").delete().eq("id", testRowId);
     }
     teardown();
@@ -961,8 +1191,15 @@ Deno.test("Worker Router - HubSpot 409 Company Conflict Fallback", async (): Pro
   let testRowId: string | null = null;
   let createCompanyCalls = 0;
 
-  globalThis.fetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+  globalThis.fetch = (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const url = typeof input === "string"
+      ? input
+      : input instanceof URL
+      ? input.toString()
+      : input.url;
 
     if (url.includes("127.0.0.1:54321") || url.includes("localhost:54321")) {
       return originalFetch(input, init);
@@ -980,32 +1217,62 @@ Deno.test("Worker Router - HubSpot 409 Company Conflict Fallback", async (): Pro
           company_name: "Conflict Corp",
           technical_tags: [],
           project_type: "other",
-          is_recurring_revenue: null
+          is_recurring_revenue: null,
         },
       };
-      return Promise.resolve(new Response(JSON.stringify({
-        choices: [{ message: { content: JSON.stringify(mockExtraction) } }]
-      }), { status: 200, headers: { "Content-Type": "application/json" } }));
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: JSON.stringify(mockExtraction) } }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
     }
 
     if (url.includes("api.hubapi.com")) {
-      if (url.endsWith("/contacts/search")) return Promise.resolve(new Response(JSON.stringify({ results: [{ id: "mock_contact" }] }), { status: 200 }));
-      if (url.endsWith("/deals")) return Promise.resolve(new Response(JSON.stringify({ id: "mock_deal_comp_conflict" }), { status: 200 }));
-      
+      if (url.endsWith("/contacts/search")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ results: [{ id: "mock_contact" }] }), {
+            status: 200,
+          }),
+        );
+      }
+      if (url.endsWith("/deals")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ id: "mock_deal_comp_conflict" }), {
+            status: 200,
+          }),
+        );
+      }
+
       if (url.endsWith("/companies/search")) {
         if (createCompanyCalls === 0) {
-           return Promise.resolve(new Response(JSON.stringify({ results: [] }), { status: 200 }));
+          return Promise.resolve(
+            new Response(JSON.stringify({ results: [] }), { status: 200 }),
+          );
         } else {
-           return Promise.resolve(new Response(JSON.stringify({ results: [{ id: "recovered_company_123" }] }), { status: 200 }));
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ results: [{ id: "recovered_company_123" }] }),
+              { status: 200 },
+            ),
+          );
         }
       }
       if (url.endsWith("/companies") && init?.method === "POST") {
         createCompanyCalls++;
-        return Promise.resolve(new Response(JSON.stringify({ message: "Company already exists" }), { status: 409 }));
+        return Promise.resolve(
+          new Response(JSON.stringify({ message: "Company already exists" }), {
+            status: 409,
+          }),
+        );
       }
     }
 
-    throw new Error(`[Strict Mock Violation] Unhandled network call to: ${url}`);
+    throw new Error(
+      `[Strict Mock Violation] Unhandled network call to: ${url}`,
+    );
   };
 
   try {
@@ -1017,11 +1284,11 @@ Deno.test("Worker Router - HubSpot 409 Company Conflict Fallback", async (): Pro
         message_id: "106",
         username: "test_client",
         raw_message: "Test message.",
-        sync_status: "pending"
+        sync_status: "pending",
       })
       .select("id")
       .single();
-      
+
     if (seedError) throw seedError;
     testRowId = seedData.id;
 
@@ -1031,7 +1298,11 @@ Deno.test("Worker Router - HubSpot 409 Company Conflict Fallback", async (): Pro
         "Content-Type": "application/json",
         "x-internal-webhook-secret": "secure-internal-token",
       },
-      body: JSON.stringify({ type: "WAKE_UP", table: "telegram_leads", timestamp: new Date().toISOString() }),
+      body: JSON.stringify({
+        type: "WAKE_UP",
+        table: "telegram_leads",
+        timestamp: new Date().toISOString(),
+      }),
     });
 
     const response = await WorkerRouter.fetch(request);
@@ -1078,7 +1349,7 @@ Deno.test("Worker Router - Poison Pill Retry Limit Exhaustion", async (): Promis
       })
       .select("id")
       .single();
-      
+
     if (seedError) throw seedError;
     testRowId = seedData.id;
 
@@ -1121,11 +1392,11 @@ Deno.test("Worker Router - Ignore Terminal States on Replay", async (): Promise<
         message_id: "108",
         username: "test_client",
         raw_message: "Terminal state test.",
-        sync_status: "synced"
+        sync_status: "synced",
       })
       .select("id")
       .single();
-      
+
     if (seedError) throw seedError;
     testRowId = seedData.id;
 
@@ -1135,7 +1406,11 @@ Deno.test("Worker Router - Ignore Terminal States on Replay", async (): Promise<
         "Content-Type": "application/json",
         "x-internal-webhook-secret": "secure-internal-token",
       },
-      body: JSON.stringify({ type: "WAKE_UP", table: "telegram_leads", timestamp: new Date().toISOString() }),
+      body: JSON.stringify({
+        type: "WAKE_UP",
+        table: "telegram_leads",
+        timestamp: new Date().toISOString(),
+      }),
     });
 
     const response = await WorkerRouter.fetch(request);
@@ -1144,7 +1419,7 @@ Deno.test("Worker Router - Ignore Terminal States on Replay", async (): Promise<
     if (activeBackgroundTask) {
       await activeBackgroundTask;
     }
-    
+
     const { data: finalRecord, error: fetchError } = await testDbClient
       .from("telegram_leads")
       .select("*")

@@ -1,6 +1,6 @@
 export interface TelegramChat {
   id?: string | number;
-};
+}
 
 export interface TelegramMessage {
   message_id: string | number;
@@ -19,8 +19,15 @@ export interface TelegramMessage {
   date: number; // Leave date as number (standard 32-bit Unix timestamp is perfectly safe)
   text?: string;
   caption?: string;
-  photo?: Array<{ file_id: string; file_size?: number; width?: number; height?: number }>;
-  document?: { file_id: string; file_name?: string; mime_type?: string; file_size?: number };
+  photo?: Array<
+    { file_id: string; file_size?: number; width?: number; height?: number }
+  >;
+  document?: {
+    file_id: string;
+    file_name?: string;
+    mime_type?: string;
+    file_size?: number;
+  };
 }
 
 export interface TelegramUser {
@@ -28,12 +35,12 @@ export interface TelegramUser {
   username?: string;
   first_name?: string;
   last_name?: string;
-};
+}
 
-export interface TelegramWebhookPayload  {
+export interface TelegramWebhookPayload {
   message?: TelegramMessage;
   edited_message?: TelegramMessage;
-};
+}
 
 export function buildTelegramUsername(message: TelegramMessage): string {
   const nativeName = [message.from?.first_name, message.from?.last_name]
@@ -51,12 +58,19 @@ export function hasRequiredTelegramFields(
   message: TelegramMessage,
 ): message is TelegramMessage & {
   message_id: string | number;
-  from: { id: string | number; first_name: string; username?: string; last_name?: string };
-  chat: { id: string| number };
+  from: {
+    id: string | number;
+    first_name: string;
+    username?: string;
+    last_name?: string;
+  };
+  chat: { id: string | number };
 } {
-  const hasTextOrCaption = typeof message.text === "string" || typeof message.caption === "string";
-  const hasMedia = Array.isArray(message.photo) || typeof message.document === "object";
-  
+  const hasTextOrCaption = typeof message.text === "string" ||
+    typeof message.caption === "string";
+  const hasMedia = Array.isArray(message.photo) ||
+    typeof message.document === "object";
+
   return isStringOrNumber(message.message_id) &&
     (hasTextOrCaption || hasMedia) &&
     isStringOrNumber(message.from?.id) &&
