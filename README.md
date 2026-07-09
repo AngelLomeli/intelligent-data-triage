@@ -1,62 +1,48 @@
 # Intelligent Data Triage Platform (IDTP)
 
-A high-performance automation engine that instantly captures inbound messages
-(like Telegram), uses AI to extract structured business data, and seamlessly
-syncs it all to your CRM (HubSpot).
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
+[![Tests: Passing](https://img.shields.io/badge/Tests-Passing-success.svg)](https://github.com/)
 
-Built to handle unpredictable traffic spikes without ever dropping a lead.
 
----
+IDTP is designed to reliably ingest webhook requests from Telegram, use AI for spam classification and to extract structured business data from unstructured messages, and sync the resulting data if appropriate to HubSpot.
 
-## 🚀 The Problem It Solves
+It handles network failures at every layer using a lightweight event-driven outbox pattern implemented in PostgreSQL to avoid the need for a more heavyweight message broker.
 
-Most basic Zapier or Make.com automations break when too many messages arrive at
-once, or when a CRM API temporarily goes down. This leads to missing data,
-frustrated sales teams, and lost revenue.
+## Architecture: The Event-Driven Outbox
+A common pitfall in webhook automation is treating it like a traditional API call and performing the work synchronously (including calling external services), and only responding after the work is complete. If an upstream service times out, typical retries can cascade and pollute the system with duplicate data.
 
-**This platform is built differently.** It uses an enterprise-grade
-"event-driven" architecture to guarantee that every single message is securely
-saved first, and then processed smoothly in the background.
+In large-scale environments, it’s common to introduce a heavyweight message or event broker like RabbitMQ or Kafka. IDTP instead solves this problem directly in a Supabase database, allowing it to be added on to your existing database or spun up independently.
 
-## ✨ Key Business Benefits
+Here is how this **Event-Driven Outbox Pattern** works in practice:
 
-- **Zero Dropped Leads:** If HubSpot goes down or limits our requests, the
-  system automatically pauses and retries later. No data is ever lost.
-- **Handles Viral Traffic Spikes:** Built to absorb massive influxes of messages
-  instantly, queuing them safely without crashing or timing out.
-- **Structured, Reliable AI:** We use strict guardrails around OpenAI to ensure
-  the data pushed to your CRM is always formatted correctly—no messy,
-  unpredictable AI text.
-- **Built for Scale, Priced for Startups:** Avoids the high per-task costs of
-  traditional integration platforms by leveraging a lightweight, highly
-  efficient serverless infrastructure.
+1. **Secure Ingestion (`telegram-ingest`):** A message arrives, is validated, and immediately saved to the database. The webhook caller (Telegram) is released in milliseconds so it doesn't hang.
+2. **The Asynchronous Wake-Up (`pg_net`):** Once safely saved, the database fires a lightweight background ping to wake up the worker.
+3. **Atomic Checkout (`claim_pending_leads`):** The isolated `telegram-worker` wakes up and "checks out" a batch of rows, guaranteeing that if multiple workers wake up at once, they never process the same lead.
+4. **AI Extraction & CRM Routing:** The worker safely stores any media attachments, uses OpenAI to extract the core business request, and routes the structured data cleanly into HubSpot CRM.
 
----
+## Resiliency & High-Traffic Concurrency Control
 
-## 🎥 See It In Action
+IDTP acts as an intelligent pressure valve, keeping processing near-instant under normal conditions while safely absorbing sudden traffic spikes without crashing:
 
-Watch a brief walkthrough of the platform capturing live data, processing it
-through AI, and appearing in HubSpot: _[Link to Loom video]_
+- **Jittered Exponential Backoff:** All downstream network interactions (HubSpot/OpenAI) are wrapped in custom circuit breakers (`withTimeout`) and exponential backoff retry algorithms to gracefully absorb transient API rate limits (HTTP 429).
+- **Strict Idempotency:** The database enforces composite unique constraints (`telegram_chat_id`, `message_id`) to mathematically guarantee protection against webhook replay loops and duplication.
+- **The Dead-Letter Queue (DLQ) Sweeper:** If a worker isolate suffers a catastrophic timeout, the row is safely flagged as `failed`. An out-of-band `pg_cron` daemon sweeps the database every 5 minutes, trickling stranded records back into the CRM using chunked `SKIP LOCKED` transactions to ensure eventual consistency without human intervention.
+- **Token Memoization:** When a failed row is retried by the DLQ, the worker bypasses expensive OpenAI extractions and media transfers if the intermediate payload was successfully cached on the prior attempt.
 
----
+## Enterprise Observability
 
-## 🛠 Technical Documentation & Deployment
+All system operations bypass standard console outputs in favor of a unified JSON logging module (`$shared/utils.ts`). Every log uses a `{ level, service, message, context }` schema to easily support SIEM indexing and dead-letter auditing.
 
-For developers and technical evaluators, the underlying infrastructure is built
-on **Supabase Edge Functions, PostgreSQL, pg_net, and pg_cron**.
+## Local Development & Testing
 
-Detailed technical guides can be found in the `docs/` directory:
+This platform prioritizes deterministic, black-box testing at the architectural boundaries over framework mocks. 
 
-- [Local Quick Start & Deployment](docs/deployment.md)
-- [Security & Architecture](docs/security.md)
-- [Environment Secrets](docs/secrets.md)
+1. Ensure the Supabase CLI and Deno are installed.
+2. Seed the local `.env` file (see `.env.example`).
+3. Run the test suite:
 
----
+```bash
+deno task test
+```
 
-## 🧪 Testing & Open Source
-
-[![CI](https://github.com/your-username/telegram-hubspot-triage/actions/workflows/ci.yml/badge.svg)](https://github.com/your-username/telegram-hubspot-triage/actions)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-
-Fully tested using offline fetch-interceptors to guarantee reliability without
-relying on live APIs during deployment.
+The testing pipeline actively intercepts external HTTP calls (OpenAI, HubSpot) via `globalThis.fetch` overrides to validate schema contracts, circuit-breaker routing, and poison-pill rejection logic entirely offline.
