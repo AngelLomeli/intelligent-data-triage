@@ -61,7 +61,7 @@ if (!("EdgeRuntime" in globalThis)) {
 Deno.test("Worker Router - Rejects Unauthorized Webhook Pings", async (): Promise<void> => {
   const { teardown } = setupWorkerEnvironment();
   try {
-    const request = new Request("http://localhost/telegram-worker", {
+    const request = new Request("http://localhost/event-worker", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -69,7 +69,7 @@ Deno.test("Worker Router - Rejects Unauthorized Webhook Pings", async (): Promis
       },
       body: JSON.stringify({
         type: "WAKE_UP",
-        table: "telegram_leads",
+        table: "inbox_events",
         timestamp: new Date().toISOString(),
       }),
     });
@@ -159,13 +159,13 @@ Deno.test("Worker Router - Processes Lead, Hits APIs, and Updates DB", async ():
 
   try {
     const { data: seedData, error: seedError } = await testDbClient
-      .from("telegram_leads")
+      .from("inbox_events")
       .insert({
-        telegram_user_id: "88888",
-        telegram_chat_id: "99999",
-        message_id: "101",
-        username: "test_client",
-        raw_message: "We have a 50k budget for cloud architecture ASAP.",
+        source_actor_id: "88888",
+        source_channel_id: "99999",
+        source_message_id: "101",
+        source_actor_name: "test_client",
+        raw_payload: "We have a 50k budget for cloud architecture ASAP.",
         sync_status: "pending",
       })
       .select("id")
@@ -174,7 +174,7 @@ Deno.test("Worker Router - Processes Lead, Hits APIs, and Updates DB", async ():
     if (seedError) throw seedError;
     testRowId = seedData.id;
 
-    const request = new Request("http://localhost/telegram-worker", {
+    const request = new Request("http://localhost/event-worker", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -182,7 +182,7 @@ Deno.test("Worker Router - Processes Lead, Hits APIs, and Updates DB", async ():
       },
       body: JSON.stringify({
         type: "WAKE_UP",
-        table: "telegram_leads",
+        table: "inbox_events",
         timestamp: new Date().toISOString(),
       }),
     });
@@ -194,7 +194,7 @@ Deno.test("Worker Router - Processes Lead, Hits APIs, and Updates DB", async ():
       await activeBackgroundTask;
     }
     const { data: finalRecord, error: fetchError } = await testDbClient
-      .from("telegram_leads")
+      .from("inbox_events")
       .select("*")
       .eq("id", testRowId)
       .single();
@@ -202,11 +202,11 @@ Deno.test("Worker Router - Processes Lead, Hits APIs, and Updates DB", async ():
     if (fetchError) throw fetchError;
 
     assertEquals(finalRecord?.sync_status, "synced");
-    assertEquals(finalRecord?.crm_deal_id, "mock_deal_777");
+    assertEquals(finalRecord?.destination_record_id, "mock_deal_777");
     assertNotEquals(finalRecord?.extracted_entities, null);
   } finally {
     if (testRowId) {
-      await testDbClient.from("telegram_leads").delete().eq("id", testRowId);
+      await testDbClient.from("inbox_events").delete().eq("id", testRowId);
     }
     teardown();
   }
@@ -237,13 +237,13 @@ Deno.test("Worker Router - Circuit Breaker Tripping", async (): Promise<void> =>
 
   try {
     const { data: seedData, error: seedError } = await testDbClient
-      .from("telegram_leads")
+      .from("inbox_events")
       .insert({
-        telegram_user_id: "breaker_test",
-        telegram_chat_id: "99999",
-        message_id: "101",
-        username: "test_client",
-        raw_message: "This will trigger a timeout.",
+        source_actor_id: "breaker_test",
+        source_channel_id: "99999",
+        source_message_id: "101",
+        source_actor_name: "test_client",
+        raw_payload: "This will trigger a timeout.",
         sync_status: "pending",
         retry_count: 0,
       })
@@ -253,7 +253,7 @@ Deno.test("Worker Router - Circuit Breaker Tripping", async (): Promise<void> =>
     if (seedError) throw seedError;
     testRowId = seedData.id;
 
-    const request = new Request("http://localhost/telegram-worker", {
+    const request = new Request("http://localhost/event-worker", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -261,7 +261,7 @@ Deno.test("Worker Router - Circuit Breaker Tripping", async (): Promise<void> =>
       },
       body: JSON.stringify({
         type: "WAKE_UP",
-        table: "telegram_leads",
+        table: "inbox_events",
         timestamp: new Date().toISOString(),
       }),
     });
@@ -273,7 +273,7 @@ Deno.test("Worker Router - Circuit Breaker Tripping", async (): Promise<void> =>
       await activeBackgroundTask;
     }
     const { data: finalRecord, error: fetchError } = await testDbClient
-      .from("telegram_leads")
+      .from("inbox_events")
       .select("*")
       .eq("id", testRowId)
       .single();
@@ -285,7 +285,7 @@ Deno.test("Worker Router - Circuit Breaker Tripping", async (): Promise<void> =>
     assertEquals(finalRecord?.retry_count, 1);
   } finally {
     if (testRowId) {
-      await testDbClient.from("telegram_leads").delete().eq("id", testRowId);
+      await testDbClient.from("inbox_events").delete().eq("id", testRowId);
     }
     teardown();
   }
@@ -335,13 +335,13 @@ Deno.test("Worker Router - Poison Pill Routing", async (): Promise<void> => {
 
   try {
     const { data: seedData, error: seedError } = await testDbClient
-      .from("telegram_leads")
+      .from("inbox_events")
       .insert({
-        telegram_user_id: "poison_test",
-        telegram_chat_id: "99999",
-        message_id: "101",
-        username: "test_client",
-        raw_message: "Toxic message.",
+        source_actor_id: "poison_test",
+        source_channel_id: "99999",
+        source_message_id: "101",
+        source_actor_name: "test_client",
+        raw_payload: "Toxic message.",
         sync_status: "pending",
       })
       .select("id")
@@ -350,7 +350,7 @@ Deno.test("Worker Router - Poison Pill Routing", async (): Promise<void> => {
     if (seedError) throw seedError;
     testRowId = seedData.id;
 
-    const request = new Request("http://localhost/telegram-worker", {
+    const request = new Request("http://localhost/event-worker", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -358,7 +358,7 @@ Deno.test("Worker Router - Poison Pill Routing", async (): Promise<void> => {
       },
       body: JSON.stringify({
         type: "WAKE_UP",
-        table: "telegram_leads",
+        table: "inbox_events",
         timestamp: new Date().toISOString(),
       }),
     });
@@ -370,7 +370,7 @@ Deno.test("Worker Router - Poison Pill Routing", async (): Promise<void> => {
       await activeBackgroundTask;
     }
     const { data: finalRecord, error: fetchError } = await testDbClient
-      .from("telegram_leads")
+      .from("inbox_events")
       .select("*")
       .eq("id", testRowId)
       .single();
@@ -378,10 +378,10 @@ Deno.test("Worker Router - Poison Pill Routing", async (): Promise<void> => {
     if (fetchError) throw fetchError;
 
     assertEquals(finalRecord?.sync_status, "ignored");
-    assertEquals(finalRecord?.sync_error_log?.includes("IGNORE_LEAD"), true);
+    assertEquals(finalRecord?.sync_error_log?.includes("IGNORE_EVENT"), true);
   } finally {
     if (testRowId) {
-      await testDbClient.from("telegram_leads").delete().eq("id", testRowId);
+      await testDbClient.from("inbox_events").delete().eq("id", testRowId);
     }
     teardown();
   }
@@ -472,13 +472,13 @@ Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> =>
   try {
     // Seed with pre-extracted data!
     const { data: seedData, error: seedError } = await testDbClient
-      .from("telegram_leads")
+      .from("inbox_events")
       .insert({
-        telegram_user_id: "cache_test",
-        telegram_chat_id: "99999",
-        message_id: "101",
-        username: "test_client",
-        raw_message: "We have a 50k budget.",
+        source_actor_id: "cache_test",
+        source_channel_id: "99999",
+        source_message_id: "101",
+        source_actor_name: "test_client",
+        raw_payload: "We have a 50k budget.",
         sync_status: "pending",
         extracted_entities: {
           schema_version: "1.0", // Intentionally old to trigger OpenAI bypass
@@ -501,7 +501,7 @@ Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> =>
     if (seedError) throw seedError;
     testRowId = seedData.id;
 
-    const request = new Request("http://localhost/telegram-worker", {
+    const request = new Request("http://localhost/event-worker", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -509,7 +509,7 @@ Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> =>
       },
       body: JSON.stringify({
         type: "WAKE_UP",
-        table: "telegram_leads",
+        table: "inbox_events",
         timestamp: new Date().toISOString(),
       }),
     });
@@ -522,7 +522,7 @@ Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> =>
     }
 
     const { data: finalRecord, error: fetchError } = await testDbClient
-      .from("telegram_leads")
+      .from("inbox_events")
       .select("*")
       .eq("id", testRowId)
       .single();
@@ -530,7 +530,7 @@ Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> =>
     if (fetchError) throw fetchError;
 
     assertEquals(finalRecord?.sync_status, "synced");
-    assertEquals(finalRecord?.crm_deal_id, "mock_deal_cache");
+    assertEquals(finalRecord?.destination_record_id, "mock_deal_cache");
     assertEquals(
       openaiCalled,
       true,
@@ -543,7 +543,7 @@ Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> =>
     hubspotCalled = false;
 
     await testDbClient
-      .from("telegram_leads")
+      .from("inbox_events")
       .update({
         sync_status: "pending",
         extracted_entities: {
@@ -564,7 +564,7 @@ Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> =>
       })
       .eq("id", testRowId);
 
-    const request2 = new Request("http://localhost/telegram-worker", {
+    const request2 = new Request("http://localhost/event-worker", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -572,7 +572,7 @@ Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> =>
       },
       body: JSON.stringify({
         type: "WAKE_UP",
-        table: "telegram_leads",
+        table: "inbox_events",
         timestamp: new Date().toISOString(),
       }),
     });
@@ -585,7 +585,7 @@ Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> =>
     }
 
     const { data: finalRecord2, error: fetchError2 } = await testDbClient
-      .from("telegram_leads")
+      .from("inbox_events")
       .select("*")
       .eq("id", testRowId)
       .single();
@@ -601,7 +601,7 @@ Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> =>
     assertEquals(hubspotCalled, true);
   } finally {
     if (testRowId) {
-      await testDbClient.from("telegram_leads").delete().eq("id", testRowId);
+      await testDbClient.from("inbox_events").delete().eq("id", testRowId);
     }
     teardown();
   }
@@ -700,13 +700,13 @@ Deno.test("Worker Router - Routes Support Requests to Tickets API", async (): Pr
 
   try {
     const { data: seedData, error: seedError } = await testDbClient
-      .from("telegram_leads")
+      .from("inbox_events")
       .insert({
-        telegram_user_id: "support_test",
-        telegram_chat_id: "99999",
-        message_id: "102",
-        username: "test_client_support",
-        raw_message: "I need help with my account.",
+        source_actor_id: "support_test",
+        source_channel_id: "99999",
+        source_message_id: "102",
+        source_actor_name: "test_client_support",
+        raw_payload: "I need help with my account.",
         sync_status: "pending",
       })
       .select("id")
@@ -715,7 +715,7 @@ Deno.test("Worker Router - Routes Support Requests to Tickets API", async (): Pr
     if (seedError) throw seedError;
     testRowId = seedData.id;
 
-    const request = new Request("http://localhost/telegram-worker", {
+    const request = new Request("http://localhost/event-worker", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -723,7 +723,7 @@ Deno.test("Worker Router - Routes Support Requests to Tickets API", async (): Pr
       },
       body: JSON.stringify({
         type: "WAKE_UP",
-        table: "telegram_leads",
+        table: "inbox_events",
         timestamp: new Date().toISOString(),
       }),
     });
@@ -736,7 +736,7 @@ Deno.test("Worker Router - Routes Support Requests to Tickets API", async (): Pr
     }
 
     const { data: finalRecord, error: fetchError } = await testDbClient
-      .from("telegram_leads")
+      .from("inbox_events")
       .select("*")
       .eq("id", testRowId)
       .single();
@@ -744,7 +744,7 @@ Deno.test("Worker Router - Routes Support Requests to Tickets API", async (): Pr
     if (fetchError) throw fetchError;
 
     assertEquals(finalRecord?.sync_status, "synced");
-    assertEquals(finalRecord?.crm_deal_id, "mock_ticket_123");
+    assertEquals(finalRecord?.destination_record_id, "mock_ticket_123");
     assertEquals(
       dealsApiCalled,
       false,
@@ -757,7 +757,7 @@ Deno.test("Worker Router - Routes Support Requests to Tickets API", async (): Pr
     );
   } finally {
     if (testRowId) {
-      await testDbClient.from("telegram_leads").delete().eq("id", testRowId);
+      await testDbClient.from("inbox_events").delete().eq("id", testRowId);
     }
     teardown();
   }
@@ -767,7 +767,7 @@ Deno.test("Worker Router - Empty Queue Termination", async (): Promise<void> => 
   const { teardown } = setupWorkerEnvironment();
 
   try {
-    const request = new Request("http://localhost/telegram-worker", {
+    const request = new Request("http://localhost/event-worker", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -775,7 +775,7 @@ Deno.test("Worker Router - Empty Queue Termination", async (): Promise<void> => 
       },
       body: JSON.stringify({
         type: "WAKE_UP",
-        table: "telegram_leads",
+        table: "inbox_events",
         timestamp: new Date().toISOString(),
       }),
     });
@@ -844,13 +844,13 @@ Deno.test("Worker Router - Low Confidence Discard", async (): Promise<void> => {
 
   try {
     const { data: seedData, error: seedError } = await testDbClient
-      .from("telegram_leads")
+      .from("inbox_events")
       .insert({
-        telegram_user_id: "low_conf_test",
-        telegram_chat_id: "99999",
-        message_id: "103",
-        username: "test_client",
-        raw_message: "Some weird ambiguous message.",
+        source_actor_id: "low_conf_test",
+        source_channel_id: "99999",
+        source_message_id: "103",
+        source_actor_name: "test_client",
+        raw_payload: "Some weird ambiguous message.",
         sync_status: "pending",
       })
       .select("id")
@@ -859,7 +859,7 @@ Deno.test("Worker Router - Low Confidence Discard", async (): Promise<void> => {
     if (seedError) throw seedError;
     testRowId = seedData.id;
 
-    const request = new Request("http://localhost/telegram-worker", {
+    const request = new Request("http://localhost/event-worker", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -867,7 +867,7 @@ Deno.test("Worker Router - Low Confidence Discard", async (): Promise<void> => {
       },
       body: JSON.stringify({
         type: "WAKE_UP",
-        table: "telegram_leads",
+        table: "inbox_events",
         timestamp: new Date().toISOString(),
       }),
     });
@@ -879,7 +879,7 @@ Deno.test("Worker Router - Low Confidence Discard", async (): Promise<void> => {
       await activeBackgroundTask;
     }
     const { data: finalRecord, error: fetchError } = await testDbClient
-      .from("telegram_leads")
+      .from("inbox_events")
       .select("*")
       .eq("id", testRowId)
       .single();
@@ -889,7 +889,7 @@ Deno.test("Worker Router - Low Confidence Discard", async (): Promise<void> => {
     assertEquals(finalRecord?.sync_status, "ignored");
   } finally {
     if (testRowId) {
-      await testDbClient.from("telegram_leads").delete().eq("id", testRowId);
+      await testDbClient.from("inbox_events").delete().eq("id", testRowId);
     }
     teardown();
   }
@@ -981,13 +981,13 @@ Deno.test("Worker Router - HubSpot 409 Conflict Resolution", async (): Promise<v
 
   try {
     const { data: seedData, error: seedError } = await testDbClient
-      .from("telegram_leads")
+      .from("inbox_events")
       .insert({
-        telegram_user_id: "conflict_test",
-        telegram_chat_id: "99999",
-        message_id: "104",
-        username: "test_client",
-        raw_message: "Test message.",
+        source_actor_id: "conflict_test",
+        source_channel_id: "99999",
+        source_message_id: "104",
+        source_actor_name: "test_client",
+        raw_payload: "Test message.",
         sync_status: "pending",
       })
       .select("id")
@@ -996,7 +996,7 @@ Deno.test("Worker Router - HubSpot 409 Conflict Resolution", async (): Promise<v
     if (seedError) throw seedError;
     testRowId = seedData.id;
 
-    const request = new Request("http://localhost/telegram-worker", {
+    const request = new Request("http://localhost/event-worker", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -1004,7 +1004,7 @@ Deno.test("Worker Router - HubSpot 409 Conflict Resolution", async (): Promise<v
       },
       body: JSON.stringify({
         type: "WAKE_UP",
-        table: "telegram_leads",
+        table: "inbox_events",
         timestamp: new Date().toISOString(),
       }),
     });
@@ -1016,7 +1016,7 @@ Deno.test("Worker Router - HubSpot 409 Conflict Resolution", async (): Promise<v
       await activeBackgroundTask;
     }
     const { data: finalRecord, error: fetchError } = await testDbClient
-      .from("telegram_leads")
+      .from("inbox_events")
       .select("*")
       .eq("id", testRowId)
       .single();
@@ -1024,11 +1024,11 @@ Deno.test("Worker Router - HubSpot 409 Conflict Resolution", async (): Promise<v
     if (fetchError) throw fetchError;
 
     assertEquals(finalRecord?.sync_status, "synced");
-    assertEquals(finalRecord?.crm_deal_id, "mock_deal_123");
+    assertEquals(finalRecord?.destination_record_id, "mock_deal_123");
     assertEquals(createContactCalls, 1);
   } finally {
     if (testRowId) {
-      await testDbClient.from("telegram_leads").delete().eq("id", testRowId);
+      await testDbClient.from("inbox_events").delete().eq("id", testRowId);
     }
     teardown();
   }
@@ -1127,14 +1127,14 @@ Deno.test("Worker Router - Processes Media Attachments", async (): Promise<void>
 
   try {
     const { data: seedData, error: seedError } = await testDbClient
-      .from("telegram_leads")
+      .from("inbox_events")
       .insert({
-        telegram_user_id: "attachment_test",
-        telegram_chat_id: "99999",
-        message_id: "105",
-        username: "test_client",
-        raw_message: "Test message with file.",
-        telegram_file_id: "mock_file_id_123",
+        source_actor_id: "attachment_test",
+        source_channel_id: "99999",
+        source_message_id: "105",
+        source_actor_name: "test_client",
+        raw_payload: "Test message with file.",
+        source_media_ref: "mock_file_id_123",
         sync_status: "pending",
       })
       .select("id")
@@ -1143,7 +1143,7 @@ Deno.test("Worker Router - Processes Media Attachments", async (): Promise<void>
     if (seedError) throw seedError;
     testRowId = seedData.id;
 
-    const request = new Request("http://localhost/telegram-worker", {
+    const request = new Request("http://localhost/event-worker", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -1151,7 +1151,7 @@ Deno.test("Worker Router - Processes Media Attachments", async (): Promise<void>
       },
       body: JSON.stringify({
         type: "WAKE_UP",
-        table: "telegram_leads",
+        table: "inbox_events",
         timestamp: new Date().toISOString(),
       }),
     });
@@ -1164,7 +1164,7 @@ Deno.test("Worker Router - Processes Media Attachments", async (): Promise<void>
     }
 
     const { data: finalRecord, error: fetchError } = await testDbClient
-      .from("telegram_leads")
+      .from("inbox_events")
       .select("*")
       .eq("id", testRowId)
       .single();
@@ -1180,7 +1180,7 @@ Deno.test("Worker Router - Processes Media Attachments", async (): Promise<void>
       await testDbClient.storage.from("lead_attachments").remove([
         `${testRowId}/test.pdf`,
       ]);
-      await testDbClient.from("telegram_leads").delete().eq("id", testRowId);
+      await testDbClient.from("inbox_events").delete().eq("id", testRowId);
     }
     teardown();
   }
@@ -1277,13 +1277,13 @@ Deno.test("Worker Router - HubSpot 409 Company Conflict Fallback", async (): Pro
 
   try {
     const { data: seedData, error: seedError } = await testDbClient
-      .from("telegram_leads")
+      .from("inbox_events")
       .insert({
-        telegram_user_id: "comp_conflict_test",
-        telegram_chat_id: "99999",
-        message_id: "106",
-        username: "test_client",
-        raw_message: "Test message.",
+        source_actor_id: "comp_conflict_test",
+        source_channel_id: "99999",
+        source_message_id: "106",
+        source_actor_name: "test_client",
+        raw_payload: "Test message.",
         sync_status: "pending",
       })
       .select("id")
@@ -1292,7 +1292,7 @@ Deno.test("Worker Router - HubSpot 409 Company Conflict Fallback", async (): Pro
     if (seedError) throw seedError;
     testRowId = seedData.id;
 
-    const request = new Request("http://localhost/telegram-worker", {
+    const request = new Request("http://localhost/event-worker", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -1300,7 +1300,7 @@ Deno.test("Worker Router - HubSpot 409 Company Conflict Fallback", async (): Pro
       },
       body: JSON.stringify({
         type: "WAKE_UP",
-        table: "telegram_leads",
+        table: "inbox_events",
         timestamp: new Date().toISOString(),
       }),
     });
@@ -1312,7 +1312,7 @@ Deno.test("Worker Router - HubSpot 409 Company Conflict Fallback", async (): Pro
       await activeBackgroundTask;
     }
     const { data: finalRecord, error: fetchError } = await testDbClient
-      .from("telegram_leads")
+      .from("inbox_events")
       .select("*")
       .eq("id", testRowId)
       .single();
@@ -1320,11 +1320,11 @@ Deno.test("Worker Router - HubSpot 409 Company Conflict Fallback", async (): Pro
     if (fetchError) throw fetchError;
 
     assertEquals(finalRecord?.sync_status, "synced");
-    assertEquals(finalRecord?.crm_deal_id, "mock_deal_comp_conflict");
+    assertEquals(finalRecord?.destination_record_id, "mock_deal_comp_conflict");
     assertEquals(createCompanyCalls, 1);
   } finally {
     if (testRowId) {
-      await testDbClient.from("telegram_leads").delete().eq("id", testRowId);
+      await testDbClient.from("inbox_events").delete().eq("id", testRowId);
     }
     teardown();
   }
@@ -1336,13 +1336,13 @@ Deno.test("Worker Router - Poison Pill Retry Limit Exhaustion", async (): Promis
 
   try {
     const { data: seedData, error: seedError } = await testDbClient
-      .from("telegram_leads")
+      .from("inbox_events")
       .insert({
-        telegram_user_id: "poison_limit_test",
-        telegram_chat_id: "99999",
-        message_id: "107",
-        username: "test_client",
-        raw_message: "Toxic message.",
+        source_actor_id: "poison_limit_test",
+        source_channel_id: "99999",
+        source_message_id: "107",
+        source_actor_name: "test_client",
+        raw_payload: "Toxic message.",
         sync_status: "failed",
         retry_count: 5,
         updated_at: new Date(Date.now() - 1000 * 60 * 10).toISOString(),
@@ -1355,7 +1355,7 @@ Deno.test("Worker Router - Poison Pill Retry Limit Exhaustion", async (): Promis
 
     // Simulate the DLQ sweep condition
     const { error: updateError } = await testDbClient
-      .from("telegram_leads")
+      .from("inbox_events")
       .update({ sync_status: "pending" })
       .lt("retry_count", 5)
       .eq("sync_status", "failed");
@@ -1363,7 +1363,7 @@ Deno.test("Worker Router - Poison Pill Retry Limit Exhaustion", async (): Promis
     if (updateError) throw updateError;
 
     const { data: finalRecord, error: fetchError } = await testDbClient
-      .from("telegram_leads")
+      .from("inbox_events")
       .select("*")
       .eq("id", testRowId)
       .single();
@@ -1373,7 +1373,7 @@ Deno.test("Worker Router - Poison Pill Retry Limit Exhaustion", async (): Promis
     assertEquals(finalRecord?.sync_status, "failed");
   } finally {
     if (testRowId) {
-      await testDbClient.from("telegram_leads").delete().eq("id", testRowId);
+      await testDbClient.from("inbox_events").delete().eq("id", testRowId);
     }
     teardown();
   }
@@ -1385,13 +1385,13 @@ Deno.test("Worker Router - Ignore Terminal States on Replay", async (): Promise<
 
   try {
     const { data: seedData, error: seedError } = await testDbClient
-      .from("telegram_leads")
+      .from("inbox_events")
       .insert({
-        telegram_user_id: "terminal_test",
-        telegram_chat_id: "99999",
-        message_id: "108",
-        username: "test_client",
-        raw_message: "Terminal state test.",
+        source_actor_id: "terminal_test",
+        source_channel_id: "99999",
+        source_message_id: "108",
+        source_actor_name: "test_client",
+        raw_payload: "Terminal state test.",
         sync_status: "synced",
       })
       .select("id")
@@ -1400,7 +1400,7 @@ Deno.test("Worker Router - Ignore Terminal States on Replay", async (): Promise<
     if (seedError) throw seedError;
     testRowId = seedData.id;
 
-    const request = new Request("http://localhost/telegram-worker", {
+    const request = new Request("http://localhost/event-worker", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -1408,7 +1408,7 @@ Deno.test("Worker Router - Ignore Terminal States on Replay", async (): Promise<
       },
       body: JSON.stringify({
         type: "WAKE_UP",
-        table: "telegram_leads",
+        table: "inbox_events",
         timestamp: new Date().toISOString(),
       }),
     });
@@ -1421,7 +1421,7 @@ Deno.test("Worker Router - Ignore Terminal States on Replay", async (): Promise<
     }
 
     const { data: finalRecord, error: fetchError } = await testDbClient
-      .from("telegram_leads")
+      .from("inbox_events")
       .select("*")
       .eq("id", testRowId)
       .single();
@@ -1431,7 +1431,7 @@ Deno.test("Worker Router - Ignore Terminal States on Replay", async (): Promise<
     assertEquals(finalRecord?.sync_status, "synced");
   } finally {
     if (testRowId) {
-      await testDbClient.from("telegram_leads").delete().eq("id", testRowId);
+      await testDbClient.from("inbox_events").delete().eq("id", testRowId);
     }
     teardown();
   }

@@ -2,16 +2,16 @@ create extension if not exists moddatetime with schema extensions;
 create extension if not exists pg_net with schema extensions;
 create extension if not exists pg_cron;
 
-create table public.telegram_leads (
+create table public.inbox_events (
     id uuid default gen_random_uuid() primary key,
     
-    -- Telegram
-    telegram_user_id text not null,
-    telegram_chat_id text not null,
-    message_id text not null,
-    username text,
-    raw_message text not null,
-    telegram_file_id text,
+    -- Source
+    source_actor_id text not null,
+    source_channel_id text not null,
+    source_message_id text not null,
+    source_actor_name text,
+    raw_payload text not null,
+    source_media_ref text,
     attachment_url text,
     
     -- LLM
@@ -22,35 +22,35 @@ create table public.telegram_leads (
     -- internal
     sync_status text default 'pending' check (sync_status in ('pending', 'processing', 'synced', 'failed', 'ignored')),
     retry_count int default 0,
-    crm_deal_id text,
+    destination_record_id text,
     sync_error_log text,
     
     created_at timestamp with time zone default timezone('utc'::text, now()) not null,
     updated_at timestamp with time zone default timezone('utc'::text, now()) not null,
-    unique (telegram_chat_id, message_id)
+    unique (source_channel_id, source_message_id)
 );
 
 create trigger handle_updated_at
-  before update on public.telegram_leads
+  before update on public.inbox_events
   for each row execute function moddatetime(updated_at);
 
-alter table public.telegram_leads enable row level security;
-grant select, insert, update, delete on table public.telegram_leads to service_role;
+alter table public.inbox_events enable row level security;
+grant select, insert, update, delete on table public.inbox_events to service_role;
 
-create index idx_leads_sync_status on public.telegram_leads(sync_status) where sync_status in ('pending', 'processing', 'failed');
+create index idx_events_sync_status on public.inbox_events(sync_status) where sync_status in ('pending', 'processing', 'failed');
 
-create or replace function public.claim_pending_leads(batch_size int default 5)
-returns setof public.telegram_leads
+create or replace function public.claim_pending_events(batch_size int default 5)
+returns setof public.inbox_events
 language sql
 as $$
   with claimed as (
     select id 
-    from public.telegram_leads
+    from public.inbox_events
     where sync_status = 'pending'
     limit batch_size
     for update skip locked
   )
-  update public.telegram_leads
+  update public.inbox_events
   set sync_status = 'processing',
       updated_at = timezone('utc'::text, now())
   where id in (select id from claimed)
@@ -68,7 +68,7 @@ declare
 begin
   select decrypted_secret into scoped_token
   from vault.decrypted_secrets
-  where name = 'telegram_worker_token';
+  where name = 'event_worker_token';
 
   if scoped_token is null then
     scoped_token := 'local_dev_fallback_unsecured';
@@ -76,15 +76,15 @@ begin
 
   select decrypted_secret into worker_url
   from vault.decrypted_secrets
-  where name = 'telegram_worker_url';
+  where name = 'event_worker_url';
 
   if worker_url is null then
-    worker_url := 'http://host.docker.internal:54321/functions/v1/telegram-worker';
+    worker_url := 'http://host.docker.internal:54321/functions/v1/event-worker';
   end if;
 
   webhook_payload := jsonb_build_object(
     'type', 'WAKE_UP',
-    'table', 'telegram_leads',
+    'table', 'inbox_events',
     'timestamp', timezone('utc'::text, now())
   );
 
@@ -99,7 +99,7 @@ begin
 end;
 $$;
 
-create or replace function public.trigger_telegram_worker()
+create or replace function public.trigger_event_worker()
 returns trigger language plpgsql security definer
 as $$
 begin
@@ -108,25 +108,25 @@ begin
 end;
 $$;
 
-drop trigger if exists on_lead_inserted on public.telegram_leads;
-drop trigger if exists on_lead_retried on public.telegram_leads;
+drop trigger if exists on_event_inserted on public.inbox_events;
+drop trigger if exists on_event_retried on public.inbox_events;
 
-create trigger on_lead_inserted
-  after insert on public.telegram_leads
+create trigger on_event_inserted
+  after insert on public.inbox_events
   for each row
-  execute function public.trigger_telegram_worker();
+  execute function public.trigger_event_worker();
 
 --DLQ sweep
 select cron.schedule(
-  'requeue_stale_leads', 
+  'requeue_stale_events', 
   '*/5 * * * *',        
   $$
     with updated as (
-      update public.telegram_leads
+      update public.inbox_events
       set sync_status = 'pending'
       where id in (
         select id 
-        from public.telegram_leads
+        from public.inbox_events
         where retry_count < 5
           and (
              (sync_status = 'failed' and updated_at < timezone('utc'::text, now()) - interval '2 minutes')
@@ -144,5 +144,5 @@ select cron.schedule(
 );
 
 insert into storage.buckets (id, name, public) 
-values ('lead_attachments', 'lead_attachments', false)
+values ('event_attachments', 'event_attachments', false)
 on conflict (id) do nothing;

@@ -31,7 +31,7 @@ Deno.test("Ingest Router - Rejects Unauthorized Webhook", async (): Promise<void
   const originalSecret = Deno.env.get("TELEGRAM_BOT_WEBHOOK_SECRET");
   Deno.env.set("TELEGRAM_BOT_WEBHOOK_SECRET", "expected-test-secret");
 
-  const request = new Request("http://localhost/telegram-ingest", {
+  const request = new Request("http://localhost/ingest-webhook", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -55,7 +55,7 @@ Deno.test("Ingest Router - Rejects Bloated Payloads", async (): Promise<void> =>
   const originalSecret = Deno.env.get("TELEGRAM_BOT_WEBHOOK_SECRET");
   Deno.env.set("TELEGRAM_BOT_WEBHOOK_SECRET", "expected-test-secret");
 
-  const request = new Request("http://localhost/telegram-ingest", {
+  const request = new Request("http://localhost/ingest-webhook", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -96,7 +96,7 @@ Deno.test("Ingest Router - Safely Coerces 64-bit Identifiers", async (): Promise
       ? input.toString()
       : input.url;
 
-    if (url.includes("/rest/v1/telegram_leads")) {
+    if (url.includes("/rest/v1/inbox_events")) {
       if (init?.body) {
         interceptedInsertPayload = JSON.parse(init.body as string);
       }
@@ -112,7 +112,7 @@ Deno.test("Ingest Router - Safely Coerces 64-bit Identifiers", async (): Promise
   };
 
   try {
-    const request = new Request("http://localhost/telegram-ingest", {
+    const request = new Request("http://localhost/ingest-webhook", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -123,7 +123,7 @@ Deno.test("Ingest Router - Safely Coerces 64-bit Identifiers", async (): Promise
 
     const response = await AppRouter.fetch(request);
     assertEquals(response.status, 200);
-    assertEquals(interceptedInsertPayload.telegram_user_id, massiveId);
+    assertEquals(interceptedInsertPayload!.source_actor_id, massiveId);
   } finally {
     globalThis.fetch = originalFetch;
     teardown();
@@ -150,7 +150,7 @@ Deno.test("Ingest Router - Correctly parses 32-bit IDs", async (): Promise<void>
       ? input.toString()
       : input.url;
 
-    if (url.includes("/rest/v1/telegram_leads")) {
+    if (url.includes("/rest/v1/inbox_events")) {
       if (init?.body) {
         interceptedInsertPayload = JSON.parse(init.body as string);
       }
@@ -166,7 +166,7 @@ Deno.test("Ingest Router - Correctly parses 32-bit IDs", async (): Promise<void>
   };
 
   try {
-    const request = new Request("http://localhost/telegram-ingest", {
+    const request = new Request("http://localhost/ingest-webhook", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -177,7 +177,7 @@ Deno.test("Ingest Router - Correctly parses 32-bit IDs", async (): Promise<void>
 
     const response = await AppRouter.fetch(request);
     assertEquals(response.status, 200);
-    assertEquals(interceptedInsertPayload.telegram_user_id, tinyId);
+    assertEquals(interceptedInsertPayload!.source_actor_id, tinyId);
   } finally {
     globalThis.fetch = originalFetch;
     teardown(); // 2. Guarantee the environment is scrubbed clean
@@ -191,7 +191,7 @@ Deno.test("Ingest Router - Ignores Edited Messages", async (): Promise<void> => 
   const rawPayload =
     `{"edited_message": {"message_id": 101, "text": "Test", "from": {"id": 123, "first_name": "TestUser"}, "chat": {"id": 12345}, "date": 1700000000}}`;
 
-  const request = new Request("http://localhost/telegram-ingest", {
+  const request = new Request("http://localhost/ingest-webhook", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -204,7 +204,7 @@ Deno.test("Ingest Router - Ignores Edited Messages", async (): Promise<void> => 
     const response = await AppRouter.fetch(request);
     assertEquals(response.status, 200);
     const data = await response.json();
-    assertEquals(data.note, "Ignored non-text or edited event");
+    assertEquals(data.note, "Ignored event (unsupported or edited)");
   } finally {
     if (originalSecret) {
       Deno.env.set("TELEGRAM_BOT_WEBHOOK_SECRET", originalSecret);
@@ -230,7 +230,7 @@ Deno.test("Ingest Router - Idempotency (Unique Constraint)", async (): Promise<v
       ? input.toString()
       : input.url;
 
-    if (url.includes("/rest/v1/telegram_leads")) {
+    if (url.includes("/rest/v1/inbox_events")) {
       // Simulate Postgres unique constraint violation
       return Promise.resolve(
         new Response(
@@ -250,7 +250,7 @@ Deno.test("Ingest Router - Idempotency (Unique Constraint)", async (): Promise<v
   };
 
   try {
-    const request = new Request("http://localhost/telegram-ingest", {
+    const request = new Request("http://localhost/ingest-webhook", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
