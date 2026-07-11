@@ -4,6 +4,8 @@ This guide outlines the steps required to deploy the Intelligent Data Triage
 Platform (IDTP) to a production environment using Supabase and Deno Edge
 Functions.
 
+> **Note:** This guide covers deploying the default **Telegram-to-HubSpot Reference Implementation**. The core inbox architecture remains the same for custom ingestion or sync adapters.
+
 ## Prerequisites
 
 - A [Supabase](https://supabase.com/) account and a new, empty project.
@@ -116,9 +118,9 @@ cannot natively sign payloads with a Supabase JWT. It authenticates using the
 
 ## 5. Connect Telegram
 
-Finally, tell Telegram where to send new messages. Use curl or your browser to
-hit the Telegram `setWebhook` API, pointing it to your deployed
-`telegram-ingest` function and passing the secret token you defined earlier.
+Configure the Telegram webhook endpoint. Execute the following `curl` command to
+register your deployed `telegram-ingest` function with the Telegram API,
+passing the secret token you defined earlier.
 
 ```bash
 curl -F "url=https://<your-project-ref>.supabase.co/functions/v1/telegram-ingest" \

@@ -55,7 +55,7 @@ The ingestion endpoint enforces strict boundaries before processing:
 ## 3. Internal Asynchronous Security (`pg_net`)
 
 Once a message is securely ingested into PostgreSQL, the database fires an
-asynchronous `pg_net` webhook to wake up the `telegram-worker` Edge Function.
+asynchronous `pg_net` webhook to signal the `telegram-worker` Edge Function.
 
 Even though this is an internal database trigger, the `telegram-worker` does
 **not** trust inbound requests blindly.

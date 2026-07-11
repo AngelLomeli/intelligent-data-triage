@@ -4,34 +4,79 @@
 [![Tests: Passing](https://img.shields.io/badge/Tests-Passing-success.svg)](https://github.com/)
 
 
-IDTP is designed to reliably ingest webhook requests from Telegram, use AI for spam classification and to extract structured business data from unstructured messages, and sync the resulting data if appropriate to HubSpot.
+IDTP is an event-driven integration pipeline that ingests webhook events, enriches unstructured data with AI, and synchronizes structured business records to downstream systems. The reference implementation demonstrates this workflow using Telegram as the inbound source and HubSpot as the destination CRM.
 
-It handles network failures at every layer using a lightweight event-driven outbox pattern implemented in PostgreSQL to avoid the need for a more heavyweight message broker.
+It handles network failures at every layer using lightweight Database-Native Inbox Processing implemented in PostgreSQL without introducing a more heavyweight message broker.
 
-## Architecture: The Event-Driven Outbox
+## Architecture: Database-Native Inbox Processing
 A common pitfall in webhook automation is treating it like a traditional API call and performing the work synchronously (including calling external services), and only responding after the work is complete. If an upstream service times out, typical retries can cascade and pollute the system with duplicate data.
 
-In large-scale environments, it’s common to introduce a heavyweight message or event broker like RabbitMQ or Kafka. IDTP instead solves this problem directly in a Supabase database, allowing it to be added on to your existing database or spun up independently.
+In large-scale environments, it’s common to introduce a heavyweight message or event broker like RabbitMQ or Kafka. IDTP instead solves this problem directly in a Supabase database, allowing it to coexist with an existing PostgreSQL/Supabase deployment or be deployed independently. This approach keeps the operational footprint small by relying only on PostgreSQL and Supabase primitives while still providing durable ingestion, retry handling, idempotency, and crash recovery.
 
-Here is how this **Event-Driven Outbox Pattern** works in practice:
+Rather than introducing a dedicated message broker, IDTP stores every inbound webhook as a durable inbox record in PostgreSQL. Each record progresses through a state machine (pending → processing → synced, failed, or ignored). Records remain durable in the inbox throughout their lifecycle. Failed and stale `processing` records are periodically reclaimed by the recovery loop, providing broker-like retry semantics while keeping the architecture entirely database-native.
+
+```text
+  Telegram
+      │
+      ▼
+telegram-ingest
+      │
+      ▼
+Durable Inbox (Postgres)
+      │
+      ├───────────────┐
+      │               │
+      ▼               │
+   pg_net             │
+      │               │
+      ▼               │
+telegram-worker       │
+      │               │
+      ▼               │
+   HubSpot            │
+                      │
+          pg_cron Recovery Loop
+                      │
+                      └──────► reprocess failed/stale rows
+```
+
+Here is how this **Database-Native Inbox Processing** works in practice:
 
 1. **Secure Ingestion (`telegram-ingest`):** A message arrives, is validated, and immediately saved to the database. The webhook caller (Telegram) is released in milliseconds so it doesn't hang.
-2. **The Asynchronous Wake-Up (`pg_net`):** Once safely saved, the database fires a lightweight background ping to wake up the worker.
-3. **Atomic Checkout (`claim_pending_leads`):** The isolated `telegram-worker` wakes up and "checks out" a batch of rows, guaranteeing that if multiple workers wake up at once, they never process the same lead.
+2. **The Asynchronous Wake-Up (`pg_net`):** Once safely saved, the database fires a lightweight background ping to signal the background worker.
+3. **Atomic Checkout (`claim_pending_leads`):** The isolated `telegram-worker` receives the signal and atomically claims a batch of rows (`FOR UPDATE SKIP LOCKED`), ensuring concurrent workers cannot process the same lead.
 4. **AI Extraction & CRM Routing:** The worker safely stores any media attachments, uses OpenAI to extract the core business request, and routes the structured data cleanly into HubSpot CRM.
+
+### Why this architecture?
+
+| Conventional approach       | IDTP                                   |
+| --------------------------- | -------------------------------------- |
+| Synchronous webhook handler | Durable inbox + background worker      |
+| RabbitMQ/Kafka              | PostgreSQL inbox + `pg_net`            |
+| Broker-backed retries       | Database state machine + recovery loop |
+| Long webhook latency        | Immediate acknowledgement              |
+| Duplicate retry risk        | Idempotent processing                  |
 
 ## Resiliency & High-Traffic Concurrency Control
 
-IDTP acts as an intelligent pressure valve, keeping processing near-instant under normal conditions while safely absorbing sudden traffic spikes without crashing:
+The processing pipeline is designed to remain responsive under burst traffic while preventing duplicate processing and safely recovering from transient failures:
 
 - **Jittered Exponential Backoff:** All downstream network interactions (HubSpot/OpenAI) are wrapped in custom circuit breakers (`withTimeout`) and exponential backoff retry algorithms to gracefully absorb transient API rate limits (HTTP 429).
-- **Strict Idempotency:** The database enforces composite unique constraints (`telegram_chat_id`, `message_id`) to mathematically guarantee protection against webhook replay loops and duplication.
-- **The Dead-Letter Queue (DLQ) Sweeper:** If a worker isolate suffers a catastrophic timeout, the row is safely flagged as `failed`. An out-of-band `pg_cron` daemon sweeps the database every 5 minutes, trickling stranded records back into the CRM using chunked `SKIP LOCKED` transactions to ensure eventual consistency without human intervention.
-- **Token Memoization:** When a failed row is retried by the DLQ, the worker bypasses expensive OpenAI extractions and media transfers if the intermediate payload was successfully cached on the prior attempt.
+- **Strict Idempotency:** Composite unique constraints (`telegram_chat_id`, `message_id`) ensure duplicate webhook deliveries cannot create duplicate records.
+- **Database-Native Recovery Loop:** The asynchronous worker normally updates each record to a terminal state. If the worker process is terminated unexpectedly (deployment, runtime crash, infrastructure interruption), rows can remain stranded in the `processing` state. A scheduled `pg_cron` job periodically reconciles both failed and stale processing records, ensuring eventual completion and crash recovery without requiring an external queue.
+- **Intermediate Result Caching:** When a failed row is retried by the recovery loop, the worker bypasses expensive OpenAI extractions and media transfers if the intermediate payload was successfully cached on the prior attempt.
 
 ## Enterprise Observability
 
-All system operations bypass standard console outputs in favor of a unified JSON logging module (`$shared/utils.ts`). Every log uses a `{ level, service, message, context }` schema to easily support SIEM indexing and dead-letter auditing.
+All system operations bypass standard console outputs in favor of a unified JSON logging module (`$shared/utils.ts`). Every log uses a `{ level, service, message, context }` schema to easily support SIEM indexing and recovery auditing.
+
+## Design Goals
+
+- Respond to webhook requests in milliseconds.
+- Prevent duplicate processing during webhook retries.
+- Isolate long-running AI and CRM operations from the ingestion path.
+- Recover automatically from transient failures and interrupted workers.
+- Keep operational complexity low by relying on PostgreSQL and Supabase primitives instead of external messaging infrastructure.
 
 ## Local Development & Testing
 
