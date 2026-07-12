@@ -20,7 +20,7 @@ function setupWorkerEnvironment() {
 
   if (!LOCAL_SERVICE_KEY) {
     throw new Error(
-      "Missing TEST_SUPABASE_SERVICE_ROLE_KEY. Ensure your local .env is loaded during tests.",
+      "Missing TEST_SUPABASE_SERVICE_ROLE_KEY. These are integration tests that require a running local Supabase stack (`supabase start`). See docs/testing.md for setup instructions.",
     );
   }
 
@@ -1177,8 +1177,8 @@ Deno.test("Worker Router - Processes Media Attachments", async (): Promise<void>
     assertEquals(telegramDownloadCalled, true);
   } finally {
     if (testRowId) {
-      await testDbClient.storage.from("lead_attachments").remove([
-        `${testRowId}/test.pdf`,
+      await testDbClient.storage.from("event_attachments").remove([
+        `${testRowId}/mock_file_id_123`,
       ]);
       await testDbClient.from("inbox_events").delete().eq("id", testRowId);
     }

@@ -1,4 +1,4 @@
-import type { SourceAdapter, NormalizedEvent } from "../types.ts";
+import type { NormalizedEvent, SourceAdapter } from "../types.ts";
 import JSONBig from "json-bigint";
 import { logger } from "$shared/utils.ts";
 
@@ -22,7 +22,9 @@ export interface TelegramMessage {
   date: number;
   text?: string;
   caption?: string;
-  photo?: Array<{ file_id: string; file_size?: number; width?: number; height?: number }>;
+  photo?: Array<
+    { file_id: string; file_size?: number; width?: number; height?: number }
+  >;
   document?: {
     file_id: string;
     file_name?: string;
@@ -47,7 +49,7 @@ export class TelegramAdapter implements SourceAdapter {
 
   authenticate(req: Request): boolean | Response {
     const telegramToken = req.headers.get("x-telegram-bot-api-secret-token");
-    
+
     // In production, we require the secret token.
     if (telegramToken && telegramToken === this.webhookSecret) {
       return true;
@@ -56,8 +58,9 @@ export class TelegramAdapter implements SourceAdapter {
     // Local development fallback (if no token provided by local proxy)
     const env = Deno.env.get("ENVIRONMENT") ?? "development";
     if (env !== "production" && !telegramToken) {
-       const bearer = req.headers.get("authorization")?.replace("Bearer ", "") ?? null;
-       if (bearer === this.webhookSecret) return true;
+      const bearer = req.headers.get("authorization")?.replace("Bearer ", "") ??
+        null;
+      if (bearer === this.webhookSecret) return true;
     }
 
     logger({
@@ -65,8 +68,10 @@ export class TelegramAdapter implements SourceAdapter {
       service: "TelegramAdapter",
       message: "Unauthorized webhook attempt rejected.",
     });
-    
-    return new Response(JSON.stringify({ error: "Access Denied" }), { status: 401 });
+
+    return new Response(JSON.stringify({ error: "Access Denied" }), {
+      status: 401,
+    });
   }
 
   async normalizePayload(req: Request): Promise<NormalizedEvent | null> {
@@ -76,7 +81,9 @@ export class TelegramAdapter implements SourceAdapter {
       const rawText = await req.text();
       payload = JSONBigSafe.parse(rawText);
     } catch (err: unknown) {
-      const errorInstance = err instanceof Error ? err : new Error("Unknown payload parse error");
+      const errorInstance = err instanceof Error
+        ? err
+        : new Error("Unknown payload parse error");
       logger({
         level: "error",
         service: "TelegramAdapter",
@@ -87,14 +94,21 @@ export class TelegramAdapter implements SourceAdapter {
     }
 
     const message = payload.message;
-    if (!message || (!message.text && !message.caption && !message.photo && !message.document)) {
+    if (
+      !message ||
+      (!message.text && !message.caption && !message.photo && !message.document)
+    ) {
       // Ignore edited messages or unsupported types
       return null;
     }
 
-    const isStringOrNumber = (val: unknown): boolean => typeof val === "string" || typeof val === "number";
+    const isStringOrNumber = (val: unknown): boolean =>
+      typeof val === "string" || typeof val === "number";
 
-    if (!isStringOrNumber(message.message_id) || !isStringOrNumber(message.from?.id) || !isStringOrNumber(message.chat?.id)) {
+    if (
+      !isStringOrNumber(message.message_id) ||
+      !isStringOrNumber(message.from?.id) || !isStringOrNumber(message.chat?.id)
+    ) {
       logger({
         level: "error",
         service: "TelegramAdapter",
@@ -107,8 +121,10 @@ export class TelegramAdapter implements SourceAdapter {
     const source_channel_id = message.chat!.id.toString();
     const source_message_id = message.message_id.toString();
 
-    const nativeName = [message.from!.first_name, message.from!.last_name].filter(Boolean).join(" ");
-    const source_actor_name = message.from!.username ?? nativeName ?? `unknown_user_${source_actor_id}`;
+    const nativeName = [message.from!.first_name, message.from!.last_name]
+      .filter(Boolean).join(" ");
+    const source_actor_name = message.from!.username ?? nativeName ??
+      `unknown_user_${source_actor_id}`;
 
     let source_media_ref: string | null = null;
     if (message.photo && message.photo.length > 0) {
@@ -120,7 +136,9 @@ export class TelegramAdapter implements SourceAdapter {
     let raw_payload = message.text || message.caption || "";
     if (source_media_ref) {
       if (message.document?.file_name) {
-        raw_payload = `[MEDIA ATTACHED: ${message.document.file_name}] ${raw_payload}`.trim();
+        raw_payload =
+          `[MEDIA ATTACHED: ${message.document.file_name}] ${raw_payload}`
+            .trim();
       } else {
         raw_payload = `[MEDIA ATTACHED] ${raw_payload}`.trim();
       }
@@ -141,7 +159,8 @@ export class TelegramAdapter implements SourceAdapter {
       logger({
         level: "warn",
         service: "TelegramAdapter",
-        message: `Skipping attachment ${mediaRef} because bot token is missing.`,
+        message:
+          `Skipping attachment ${mediaRef} because bot token is missing.`,
       });
       return null;
     }

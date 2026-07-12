@@ -5,28 +5,33 @@
 > Did we implement an antipattern by using `pg_net` triggers as the event
 > dispatch mechanism?
 
-## What We Actually Built
+> **Status note:** This analysis was written against the original Phase 1
+> design, which included a `FOR EACH ROW` update trigger on requeue. The
+> remediation described in the Verdict has since been implemented: the current
+> migration (`20260625013518_setup_telegram_hubspot_triage.sql`) has no update
+> trigger, and the `pg_cron` sweeper calls `invoke_worker_webhook()` exactly
+> once per swept batch. The analysis is preserved because the reasoning is the
+> point.
 
-Looking at
-[the migration](file:///Users/angel/sandbox/analysis/supabase/migrations/20260625013518_setup_telegram_hubspot_triage.sql),
-our event dispatch has three layers:
+## What We Built
+
+The current event dispatch has two layers:
 
 ```text
-Layer 1: on_lead_inserted (AFTER INSERT, FOR EACH ROW)
-         → trigger_telegram_worker() → pg_net HTTP POST
+Layer 1: on_event_inserted (AFTER INSERT, FOR EACH ROW)
+         → trigger_event_worker() → pg_net HTTP POST
 
-Layer 2: on_lead_retried (AFTER UPDATE, FOR EACH ROW)
-         → trigger_telegram_worker() → pg_net HTTP POST
-
-Layer 3: pg_cron (every 1 minute)
-         → UPDATE failed/stale rows to 'pending'
-         → (which fires Layer 2 FOR EACH ROW)
+Layer 2: pg_cron "requeue_stale_events" (every 5 minutes)
+         → UPDATE failed/stale rows back to 'pending'
+         → invoke_worker_webhook() exactly once per batch
 ```
 
-The worker at
-[index.ts](file:///Users/angel/sandbox/analysis/supabase/functions/telegram-worker/index.ts)
-then receives the wake-up ping, calls `claim_pending_leads` via RPC, and
-processes a batch.
+The worker (`event-worker/index.ts`) then receives the wake-up ping, calls
+`claim_pending_events` via RPC, and processes a batch.
+
+The original Phase 1 draft had a third layer — an `AFTER UPDATE FOR EACH ROW`
+trigger (`on_lead_retried`) that fired a `pg_net` ping for every row the cron
+requeued. That layer is analyzed (and condemned) below; it has been removed.
 
 ---
 
@@ -36,7 +41,7 @@ With a CDC tailer like Debezium, the architecture would look fundamentally
 different:
 
 ```text
-[telegram-ingest] → INSERT into telegram_leads → Transaction commits
+[ingest-webhook] → INSERT into inbox_events → Transaction commits
                                                         │
                                                    (WAL written)
                                                         │
@@ -44,7 +49,7 @@ different:
                                                         │
                                                    [Kafka topic]
                                                         │
-                                              [telegram-worker consumer]
+                                              [event-worker consumer]
 ```
 
 **Key difference:** No triggers exist at all. The database does nothing after
@@ -65,52 +70,43 @@ restarts between the transaction commit and `pg_net`'s background worker
 flushing the HTTP request, **the wake-up ping is silently lost**.
 
 Our `pg_cron` sweeper recovers from this (it will eventually pick up the
-orphaned `pending` row), but there is a gap of up to 1 minute where a committed
-lead simply sits invisible with no wake-up event ever dispatched. For a
-portfolio demo, this is fine. For a client's production revenue pipeline, a
-silent 1-minute black hole during infrastructure events is a real concern.
+orphaned `pending` row), but there is a gap of up to one sweep interval where a
+committed event simply sits invisible with no wake-up event ever dispatched. For
+a portfolio demo, this is fine. For a client's production revenue pipeline, a
+silent multi-minute black hole during infrastructure events is a real concern.
 
 > **Debezium impact:** CDC reads from the WAL, which _is_ crash-safe by
 > definition. If the database restarts, Debezium resumes from its last committed
 > offset. Zero events are lost. This is **at-least-once** delivery by default.
 
-### 2. The `FOR EACH ROW` Amplification Is Real (and We Already Caught It)
+### 2. The `FOR EACH ROW` Amplification Was Real (and Has Been Removed)
 
-Looking at
-[lines 111–115](file:///Users/angel/sandbox/analysis/supabase/migrations/20260625013518_setup_telegram_hubspot_triage.sql#L111-L115)
-of the migration:
+The original Phase 1 draft included:
 
 ```sql
 create trigger on_lead_retried
-  after update of sync_status on public.telegram_leads
+  after update of sync_status on public.inbox_events
   for each row
   when (old.sync_status in ('failed', 'processing', 'pending') and new.sync_status = 'pending')
-  execute function public.trigger_telegram_worker();
+  execute function public.trigger_event_worker();
 ```
 
-Combined with the cron at
-[lines 117–134](file:///Users/angel/sandbox/analysis/supabase/migrations/20260625013518_setup_telegram_hubspot_triage.sql#L117-L134):
-
-```sql
-select cron.schedule(
-  'requeue_stale_leads', 
-  '* * * * *',        
-  $$ update public.telegram_leads set sync_status = 'pending' where id in (...limit 10...) $$
-);
-```
-
-The cron updates up to 10 rows to `pending`. Each row fires `on_lead_retried`.
-Each trigger invocation calls `pg_net`. So every minute, the DLQ sweep can
-inject up to **10 concurrent HTTP requests** into `pg_net`'s internal queue,
-each waking up a separate worker isolate, each calling `claim_pending_leads`.
-The first worker gets the rows; the other 9 wake up, find nothing, and
-terminate. That is wasteful but survivable at this scale.
+Combined with a requeue cron, every sweep of up to 10 rows injected up to **10
+concurrent HTTP requests** into `pg_net`'s internal queue, each waking up a
+separate worker isolate, each calling `claim_pending_events`. The first worker
+gets the rows; the other 9 wake up, find nothing, and terminate. Wasteful but
+survivable at this scale.
 
 **The catastrophic version:** If the cron `LIMIT` were raised, or if a spike
 caused 100+ failures, the amplification becomes genuinely dangerous. `pg_net`
 has a practical throughput ceiling of ~200 requests/second. A large DLQ sweep
-could saturate that budget, crowding out the `on_lead_inserted` triggers from
+could saturate that budget, crowding out the `on_event_inserted` triggers from
 _new_ legitimate inserts.
+
+**The fix (now in the migration):** the update trigger is gone. The cron sweep
+performs the requeue `UPDATE` and then calls `invoke_worker_webhook()` exactly
+once per batch, guarded by `where exists (select 1 from updated)`. This rule is
+also codified in `.agents/AGENTS.md` ("DLQ webhook dampening").
 
 > **Debezium impact:** CDC doesn't have this problem at all. Debezium streams
 > row changes as Kafka events. The consumer controls its own pull rate with
@@ -119,19 +115,17 @@ _new_ legitimate inserts.
 
 ### 3. The Database Is Tightly Coupled to the Worker's Network Address
 
-In
-[trigger_telegram_worker()](file:///Users/angel/sandbox/analysis/supabase/migrations/20260625013518_setup_telegram_hubspot_triage.sql#L59-L101),
-the Postgres database directly knows:
+In `invoke_worker_webhook()`, the Postgres database directly knows:
 
-- The worker's full URL
-- The authentication token format
+- The worker's full URL (via the `event_worker_url` Vault secret)
+- The authentication token format (via the `event_worker_token` Vault secret)
 - The HTTP content type
 - The payload shape (`WAKE_UP`)
 
 If the worker moves to a different hosting provider, gets a new URL structure,
 or needs load balancing across multiple workers, you must update the database
-secrets and redeploy a migration. The database has become an HTTP client with
-opinions about your application layer.
+secrets. The database has become an HTTP client with opinions about your
+application layer.
 
 > **Debezium impact:** The database has zero knowledge of any downstream
 > consumer. It just writes data. Debezium reads the WAL. Kafka handles routing.
@@ -141,13 +135,13 @@ opinions about your application layer.
 
 ## What Is NOT an Antipattern
 
-Despite the above, the **`claim_pending_leads` RPC pattern itself is excellent**
-and would survive a migration to CDC completely intact. Look at
-[the worker's fetch handler](file:///Users/angel/sandbox/analysis/supabase/functions/telegram-worker/index.ts#L260-L312):
+Despite the above, the **`claim_pending_events` RPC pattern itself is
+excellent** and would survive a migration to CDC completely intact. Look at the
+worker's fetch handler:
 
 ```typescript
-const { data: leads, error: claimError } = await supabaseAdmin
-  .rpc("claim_pending_leads", { batch_size: MAX_BATCH_SIZE });
+const { data: events, error: claimError } = await supabaseAdmin
+  .rpc("claim_pending_events", { batch_size: CONFIG.MAX_BATCH_SIZE });
 ```
 
 The worker doesn't trust the wake-up ping for data. It doesn't read row IDs from
@@ -169,33 +163,31 @@ reduce latency. The trigger is an optimization, not a requirement.
 
 ## Verdict
 
-| Concern                                  | Is it an antipattern?                                                 | Severity for this project                                     |
-| :--------------------------------------- | :-------------------------------------------------------------------- | :------------------------------------------------------------ |
-| `pg_net` at-most-once delivery           | Yes, in general. Mitigated by `pg_cron` sweeper.                      | **Low** — the cron backstop catches lost pings within 1–5 min |
-| `FOR EACH ROW` trigger on DLQ sweep      | **Yes, unambiguously.** Already flagged for Phase 2 removal.          | **Medium** — can amplify pressure under spike load            |
-| DB coupled to worker URL/auth            | Architectural smell, not antipattern. Standard in Supabase ecosystem. | **Low** — acceptable for single-tenant MVP                    |
-| Using `pg_net` instead of CDC (Debezium) | **No.** It is a deliberate scope trade-off.                           | **N/A** — Debezium requires Kafka infrastructure              |
+| Concern                                  | Is it an antipattern?                                                 | Severity for this project                                       |
+| :--------------------------------------- | :-------------------------------------------------------------------- | :-------------------------------------------------------------- |
+| `pg_net` at-most-once delivery           | Yes, in general. Mitigated by `pg_cron` sweeper.                      | **Low** — the cron backstop catches lost pings within one sweep |
+| `FOR EACH ROW` trigger on DLQ sweep      | **Yes, unambiguously.** Removed in the current migration.             | **Resolved** — cron now pings once per batch                    |
+| DB coupled to worker URL/auth            | Architectural smell, not antipattern. Standard in Supabase ecosystem. | **Low** — acceptable for single-tenant MVP                      |
+| Using `pg_net` instead of CDC (Debezium) | **No.** It is a deliberate scope trade-off.                           | **N/A** — Debezium requires Kafka infrastructure                |
 
 ### The Bottom Line
 
-The **foundation** is not an antipattern. The `claim_pending_leads` + `pg_cron`
-sweeper + `Promise.allSettled` batch isolation forms a sound transactional
-outbox. `pg_net` is used correctly as a _latency optimization_ on top of a
-polling-based consistency model.
-
-What _is_ an antipattern is the `on_lead_retried` trigger firing `FOR EACH ROW`
-during DLQ sweeps—which we already identified and scheduled for removal in
-Phase 2.
+The **foundation** is not an antipattern. The `claim_pending_events` + `pg_cron`
+sweeper + `Promise.allSettled` batch isolation forms a sound durable inbox.
+`pg_net` is used correctly as a _latency optimization_ on top of a polling-based
+consistency model.
 
 If this system ever needs to scale beyond ~200 events/second sustained, or if a
 client requires zero-event-loss SLA guarantees, the migration path is:
 
 1. Drop all `pg_net` triggers
 2. Keep `pg_cron` as the sole dispatch mechanism (poll-only model), OR
-3. Introduce Debezium/Kafka and let the worker consume from a topic instead of
-   being HTTP-pinged
+3. Introduce Debezium/Kafka — or, staying within Supabase primitives, move the
+   inbox to Supabase Queues (`pgmq`), which provides visibility timeouts and
+   built-in retry accounting — and let the worker consume from a queue instead
+   of being HTTP-pinged
 
 Critically, **options 1 and 2 require zero changes to the worker's internal
-logic.** The `claim_pending_leads` RPC, the `Promise.allSettled` batch, the
-`withTimeout` circuit breaker—all of it stays exactly as-is. The only thing that
-changes is _how the worker gets woken up_.
+logic.** The `claim_pending_events` RPC, the `Promise.allSettled` batch, the
+`withTimeout` guard—all of it stays exactly as-is. The only thing that changes
+is _how the worker gets woken up_.

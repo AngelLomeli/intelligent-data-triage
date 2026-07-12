@@ -14,7 +14,7 @@ By default, Supabase Edge Functions require a valid JSON Web Token (JWT) in the
 `Authorization` header. However, third-party services like Telegram cannot
 dynamically sign payloads with your Supabase JWT when firing webhooks.
 
-Because of this, the `telegram-ingest` function is explicitly deployed with the
+Because of this, the `ingest-webhook` function is explicitly deployed with the
 `--no-verify-jwt` flag.
 
 ### How it remains secure:
@@ -25,9 +25,9 @@ Instead of standard JWTs, Telegram utilizes a custom cryptographic handshake.
    (`TELEGRAM_BOT_WEBHOOK_SECRET`).
 2. Telegram injects this string into the `X-Telegram-Bot-Api-Secret-Token`
    header of every outbound webhook.
-3. The `telegram-ingest` function immediately reads this header and compares it
-   against your environment variable. If they do not match, the request is
-   immediately rejected with a `401 Unauthorized`.
+3. The `ingest-webhook` function (via the `TelegramAdapter`) immediately reads
+   this header and compares it against your environment variable. If they do not
+   match, the request is immediately rejected with a `401 Unauthorized`.
 
 **Defense-in-Depth Recommendation:** For strict enterprise deployments, you can
 place the Supabase project behind a reverse proxy (like Cloudflare) or configure
@@ -55,9 +55,9 @@ The ingestion endpoint enforces strict boundaries before processing:
 ## 3. Internal Asynchronous Security (`pg_net`)
 
 Once a message is securely ingested into PostgreSQL, the database fires an
-asynchronous `pg_net` webhook to signal the `telegram-worker` Edge Function.
+asynchronous `pg_net` webhook to signal the `event-worker` Edge Function.
 
-Even though this is an internal database trigger, the `telegram-worker` does
+Even though this is an internal database trigger, the `event-worker` does
 **not** trust inbound requests blindly.
 
 - The worker expects a cryptographic token (`INTERNAL_WEBHOOK_SECRET`) to be
@@ -72,11 +72,31 @@ Even though this is an internal database trigger, the `telegram-worker` does
 
 ## 4. Database Access (Row Level Security)
 
-Because this architecture does not currently serve data directly to front-end
-web clients, Row Level Security (RLS) on the `telegram_leads` table is not
-strictly required for the core pipeline to function (Edge Functions utilize the
-bypassed Service Role Key).
+Row Level Security (RLS) is enabled on the `inbox_events` table with no
+permissive policies defined. This is a deny-by-default posture: no client-side
+role (`anon`, `authenticated`) can read or write inbox rows. The Edge Functions
+operate through the Service Role Key, which bypasses RLS.
 
-However, if you expand the platform to include a public or client-facing
-dashboard, you must enable RLS and write appropriate policies to isolate tenant
-data.
+If you expand the platform to include a public or client-facing dashboard, you
+must write appropriate RLS policies to expose only the rows each tenant or user
+should see.
+
+---
+
+## 5. Secret Hygiene (pre-commit guard)
+
+The repository ships a pre-commit hook at `.githooks/pre-commit` that rejects
+commits which stage a raw `.env` file or any added line matching known
+credential shapes (OpenAI `sk-...`, HubSpot `pat-na...`, Telegram bot tokens,
+Supabase `sb_secret_...`, JWTs). Placeholder values (e.g. `REDACTED`,
+`PASTE_YOUR_OWN`) are ignored so `.env.example` remains committable.
+
+Enable it once per clone:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+The hook is a guard, not a guarantee — it only sees staged diffs. If a real
+credential ever lands in a commit (even one later deleted), treat it as
+compromised and rotate it; history rewrites are secondary to rotation.

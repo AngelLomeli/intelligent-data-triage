@@ -1,13 +1,26 @@
 import "@supabase/functions-js/edge-runtime.d.ts";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { Database, TablesUpdate } from "../_shared/database.types.ts";
-import { getSupabaseAdmin, logger, DB_TIMEOUT_ERROR, withTimeout } from "../_shared/utils.ts";
+import type { Database, Tables } from "../_shared/database.types.ts";
+import {
+  DB_TIMEOUT_ERROR,
+  getSupabaseAdmin,
+  logger,
+  withTimeout,
+} from "../_shared/utils.ts";
 import { CONFIG } from "../_shared/config.ts";
 
 import { TelegramAdapter } from "../_shared/adapters/implementations/telegram.ts";
-import { OpenAIAdapter, type LeadExtraction } from "../_shared/adapters/implementations/openai.ts";
+import {
+  type LeadExtraction,
+  OpenAIAdapter,
+} from "../_shared/adapters/implementations/openai.ts";
 import { HubSpotAdapter } from "../_shared/adapters/implementations/hubspot.ts";
-import type { NormalizedEvent, SourceAdapter, CognitiveAdapter, DestinationAdapter } from "../_shared/adapters/types.ts";
+import type {
+  CognitiveAdapter,
+  DestinationAdapter,
+  NormalizedEvent,
+  SourceAdapter,
+} from "../_shared/adapters/types.ts";
 
 const TEN_YEARS_IN_SECONDS = 315360000;
 
@@ -43,14 +56,20 @@ function getConfig(): AppConfig {
     openAiApiKey: Deno.env.get("OPENAI_API_KEY") ?? "",
     hubspotAccessToken: Deno.env.get("HUBSPOT_ACCESS_TOKEN") ?? "",
     hubspotDefaultOwnerId: Deno.env.get("HUBSPOT_DEFAULT_OWNER_ID") ?? "",
-    hubspotBaseUrl: Deno.env.get("HUBSPOT_API_BASE_URL") ?? "https://api.hubapi.com/crm/objects/2026-03",
+    hubspotBaseUrl: Deno.env.get("HUBSPOT_API_BASE_URL") ??
+      "https://api.hubapi.com/crm/objects/2026-03",
   };
 }
 
 export type EventSyncState = "synced" | "ignored";
 
-export function evaluateEventSyncState(extraction: LeadExtraction): EventSyncState {
-  if (extraction.triage_category === "spam_or_noise" || extraction.confidence_score < 0.5) {
+export function evaluateEventSyncState(
+  extraction: LeadExtraction,
+): EventSyncState {
+  if (
+    extraction.triage_category === "spam_or_noise" ||
+    extraction.confidence_score < 0.5
+  ) {
     return "ignored";
   }
   return "synced";
@@ -61,7 +80,7 @@ async function processMedia(
   source: SourceAdapter,
   mediaRef: string,
   rowId: string,
-  environment: string
+  environment: string,
 ): Promise<string | null> {
   const stream = await source.fetchMediaStream(mediaRef);
   if (!stream) return null;
@@ -87,7 +106,10 @@ async function processMedia(
 
   let attachmentUrl = signedUrlData.signedUrl;
   if (environment === "development") {
-    attachmentUrl = attachmentUrl.replace("http://kong:8000", "http://127.0.0.1:54321");
+    attachmentUrl = attachmentUrl.replace(
+      "http://kong:8000",
+      "http://127.0.0.1:54321",
+    );
   }
 
   return attachmentUrl;
@@ -101,7 +123,7 @@ async function processAndEnrichEvent(
   config: AppConfig,
   source: SourceAdapter,
   cognitive: CognitiveAdapter<LeadExtraction>,
-  destination: DestinationAdapter<LeadExtraction>
+  destination: DestinationAdapter<LeadExtraction>,
 ): Promise<void> {
   try {
     logger({
@@ -124,7 +146,9 @@ async function processAndEnrichEvent(
       try {
         extraction = await cognitive.extract(event.raw_payload);
       } catch (error: unknown) {
-        const syncError = error instanceof Error ? error.message : "Unknown Cognitive Error";
+        const syncError = error instanceof Error
+          ? error.message
+          : "Unknown Cognitive Error";
         let newSyncStatus = "failed";
         if (syncError.startsWith("IGNORE_EVENT:")) {
           newSyncStatus = "ignored";
@@ -138,7 +162,7 @@ async function processAndEnrichEvent(
         });
 
         await supabaseAdmin
-          .from("inbox_events" as any)
+          .from("inbox_events")
           .update({ sync_status: newSyncStatus, sync_error_log: syncError })
           .eq("id", rowId);
         return;
@@ -152,7 +176,13 @@ async function processAndEnrichEvent(
     let attachmentUrl: string | undefined = meta.attachmentUrl ?? undefined;
 
     if (intentAction === "synced" && event.source_media_ref && !attachmentUrl) {
-      const processedUrl = await processMedia(supabaseAdmin, source, event.source_media_ref, rowId, config.environment);
+      const processedUrl = await processMedia(
+        supabaseAdmin,
+        source,
+        event.source_media_ref,
+        rowId,
+        config.environment,
+      );
       if (processedUrl) {
         attachmentUrl = processedUrl;
       }
@@ -160,12 +190,18 @@ async function processAndEnrichEvent(
 
     if (intentAction === "synced") {
       try {
-        const syncResult = await destination.sync(event, extraction, attachmentUrl);
+        const syncResult = await destination.sync(
+          event,
+          extraction,
+          attachmentUrl,
+        );
         destinationRecordId = syncResult;
         finalSyncStatus = "synced";
       } catch (error: unknown) {
         finalSyncStatus = "failed";
-        syncError = error instanceof Error ? error.message : "Unknown Destination Sync Error";
+        syncError = error instanceof Error
+          ? error.message
+          : "Unknown Destination Sync Error";
         logger({
           level: "error",
           service: "Worker_DLQ",
@@ -175,7 +211,7 @@ async function processAndEnrichEvent(
     }
 
     const { error: updateError } = await supabaseAdmin
-      .from("inbox_events" as any)
+      .from("inbox_events")
       .update({
         intent: extraction.triage_category,
         urgency: extraction.urgency,
@@ -198,7 +234,9 @@ async function processAndEnrichEvent(
       message: `Completed row ${rowId} with status ${finalSyncStatus}.`,
     });
   } catch (err: unknown) {
-    const errorInstance = err instanceof Error ? err : new Error("Unknown background worker error");
+    const errorInstance = err instanceof Error
+      ? err
+      : new Error("Unknown background worker error");
     logger({
       level: "error",
       service: "Event_Worker",
@@ -212,42 +250,66 @@ export default {
     const config = getConfig();
 
     if (!config.internalWebhookSecret) {
-      return new Response(JSON.stringify({ error: "Internal Server Error" }), { status: 500 });
+      return new Response(JSON.stringify({ error: "Internal Server Error" }), {
+        status: 500,
+      });
     }
 
     const internalSecret = req.headers.get("x-internal-webhook-secret");
     if (!internalSecret || internalSecret !== config.internalWebhookSecret) {
-      return new Response(JSON.stringify({ error: "Access Denied" }), { status: 401 });
+      return new Response(JSON.stringify({ error: "Access Denied" }), {
+        status: 401,
+      });
     }
 
-    let payload: any;
+    let payload: Record<string, unknown>;
     try {
       payload = await req.json();
     } catch (_err) {
-      return new Response(JSON.stringify({ error: "Malformed payload" }), { status: 400 });
+      return new Response(JSON.stringify({ error: "Malformed payload" }), {
+        status: 400,
+      });
     }
 
-    if (payload.type !== "WAKE_UP") {
-      return new Response(JSON.stringify({ message: "Ignored non-wakeup event" }), { status: 200 });
+    if (payload?.type !== "WAKE_UP") {
+      return new Response(
+        JSON.stringify({ message: "Ignored non-wakeup event" }),
+        { status: 200 },
+      );
     }
 
     if (!config.supabaseUrl || !config.supabaseServiceRoleKey) {
-      return new Response(JSON.stringify({ error: "Internal Server Error" }), { status: 500 });
+      return new Response(JSON.stringify({ error: "Internal Server Error" }), {
+        status: 500,
+      });
     }
-    const supabaseAdmin = getSupabaseAdmin(config.supabaseUrl, config.supabaseServiceRoleKey);
+    const supabaseAdmin = getSupabaseAdmin(
+      config.supabaseUrl,
+      config.supabaseServiceRoleKey,
+    );
 
     // Static Dependency Injection
-    const sourceAdapter = new TelegramAdapter(config.telegramBotWebhookSecret, config.telegramBotToken);
+    const sourceAdapter = new TelegramAdapter(
+      config.telegramBotWebhookSecret,
+      config.telegramBotToken,
+    );
     const cognitiveAdapter = new OpenAIAdapter(config.openAiApiKey);
-    const destinationAdapter = new HubSpotAdapter(config.hubspotAccessToken, config.hubspotDefaultOwnerId, config.hubspotBaseUrl);
+    const destinationAdapter = new HubSpotAdapter(
+      config.hubspotAccessToken,
+      config.hubspotDefaultOwnerId,
+      config.hubspotBaseUrl,
+    );
 
     try {
       EdgeRuntime.waitUntil(
         (async () => {
           try {
-            const { data: events, error: claimError } = await supabaseAdmin.rpc("claim_pending_events", {
-              batch_size: CONFIG.MAX_BATCH_SIZE,
-            });
+            const { data: events, error: claimError } = await supabaseAdmin.rpc(
+              "claim_pending_events",
+              {
+                batch_size: CONFIG.MAX_BATCH_SIZE,
+              },
+            );
 
             if (claimError) throw claimError;
 
@@ -258,22 +320,26 @@ export default {
             logger({
               level: "info",
               service: "Worker_Lifecycle",
-              message: `Claimed ${events.length} events. Beginning batch processing.`,
+              message:
+                `Claimed ${events.length} events. Beginning batch processing.`,
             });
 
             await Promise.allSettled(
-              events.map(async (dbEvent: any) => {
+              events.map(async (dbEvent: Tables<"inbox_events">) => {
                 const event: NormalizedEvent = {
                   source_actor_id: dbEvent.source_actor_id,
                   source_channel_id: dbEvent.source_channel_id,
                   source_message_id: dbEvent.source_message_id,
-                  source_actor_name: dbEvent.source_actor_name,
+                  source_actor_name: dbEvent.source_actor_name ??
+                    `unknown_user_${dbEvent.source_actor_id}`,
                   raw_payload: dbEvent.raw_payload,
                   source_media_ref: dbEvent.source_media_ref,
                 };
 
                 const meta: EventMeta = {
-                  extractedEntities: dbEvent.extracted_entities,
+                  extractedEntities: dbEvent.extracted_entities as
+                    | Record<string, unknown>
+                    | null,
                   attachmentUrl: dbEvent.attachment_url,
                   retryCount: dbEvent.retry_count,
                 };
@@ -288,13 +354,16 @@ export default {
                       config,
                       sourceAdapter,
                       cognitiveAdapter,
-                      destinationAdapter
+                      destinationAdapter,
                     ),
-                    config.workerTimeoutMs
+                    config.workerTimeoutMs,
                   );
                 } catch (err: unknown) {
-                  const isTimeout = err instanceof Error && err.message === DB_TIMEOUT_ERROR;
-                  const errMessage = err instanceof Error ? err.message : String(err);
+                  const isTimeout = err instanceof Error &&
+                    err.message === DB_TIMEOUT_ERROR;
+                  const errMessage = err instanceof Error
+                    ? err.message
+                    : String(err);
                   const syncError = isTimeout
                     ? "Worker execution timed out to prevent hard termination."
                     : `Worker pipeline crashed unexpectedly: ${errMessage}`;
@@ -306,7 +375,7 @@ export default {
                   });
 
                   await supabaseAdmin
-                    .from("inbox_events" as any)
+                    .from("inbox_events")
                     .update({
                       sync_status: "failed",
                       sync_error_log: syncError,
@@ -314,7 +383,7 @@ export default {
                     })
                     .eq("id", dbEvent.id);
                 }
-              })
+              }),
             );
           } catch (criticalError) {
             logger({
@@ -324,12 +393,18 @@ export default {
               context: { error: criticalError },
             });
           }
-        })()
+        })(),
       );
 
       return new Response(JSON.stringify({ success: true }), { status: 200 });
     } catch (_err) {
-      return new Response(JSON.stringify({ success: false, error: "Internal initialization error" }), { status: 500 });
+      return new Response(
+        JSON.stringify({
+          success: false,
+          error: "Internal initialization error",
+        }),
+        { status: 500 },
+      );
     }
   },
 };

@@ -3,7 +3,9 @@
     "types": ["./supabase/functions/_shared/globals.d.ts"]
   },
   "tasks": {
-    "test": "deno test --allow-env --env-file=supabase/functions/.env --allow-net --allow-read"
+    "test": "deno task test:unit && deno task test:integration",
+    "test:unit": "deno test --allow-env --allow-net --allow-read supabase/functions/ingest-webhook",
+    "test:integration": "deno test --allow-env --env-file=supabase/functions/.env --allow-net --allow-read supabase/functions/event-worker"
   },
   "imports": {
     "$shared/": "./supabase/functions/_shared/"

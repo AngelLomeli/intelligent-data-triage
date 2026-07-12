@@ -3,29 +3,35 @@
 Phase 1 has been successfully completed, tested, refactored, and finalized. All
 core architectural components are passing verification tests.
 
+> **Naming note:** Phase 1 began with Telegram-specific naming
+> (`telegram-ingest`, `telegram-worker`, `telegram_leads`). The generalization
+> refactor renamed these to `ingest-webhook`, `event-worker`, and
+> `inbox_events`, with source/cognitive/destination integrations abstracted
+> behind adapter interfaces. This document reflects the final names.
+
 ## Changes Made
 
-### 1. Ingestion & Worker Decoupling (Event-Driven Outbox Pattern)
+### 1. Ingestion & Worker Decoupling (Event-Driven Inbox Pattern)
 
-- Split the monolithic logic into `telegram-ingest` and `telegram-worker` Edge
+- Split the monolithic logic into `ingest-webhook` and `event-worker` Edge
   Functions.
-- Implemented `claim_pending_leads` RPC utilizing `FOR UPDATE SKIP LOCKED` to
-  process leads concurrently without race conditions.
+- Implemented `claim_pending_events` RPC utilizing `FOR UPDATE SKIP LOCKED` to
+  process events concurrently without race conditions.
 - Implemented cryptographic signature verification
   (`X-Telegram-Bot-Api-Secret-Token`) for ingestion security.
 
 ### 2. Relational Hardening & Idempotency
 
-- Added composite unique constraints `(telegram_chat_id, message_id)` to
-  `telegram_leads` table.
-- Gracefully handled unique constraint violations in `telegram-ingest` to
-  prevent duplicates from throwing runtime errors.
+- Added composite unique constraints `(source_channel_id, source_message_id)` to
+  the `inbox_events` table.
+- Gracefully handled unique constraint violations in `ingest-webhook` to prevent
+  duplicates from throwing runtime errors.
 - Structured a Dead-Letter Queue (DLQ) sweeper using `pg_cron` to recover
   orphaned processing records.
 
 ### 3. Media Proxying & Memory Safety
 
-- Setup private `lead_attachments` Supabase Storage bucket.
+- Setup private `event_attachments` Supabase Storage bucket.
 - Refactored Telegram media fetching to pipe `ReadableStream` directly into
   Storage, bypassing V8 memory exhaustion crashes.
 - Implemented long-lived Signed URLs injected into HubSpot Deal descriptions.
@@ -40,36 +46,40 @@ core architectural components are passing verification tests.
 - Codified strict development standards into `.agents/AGENTS.md` (HubSpot date
   formatting, V8 client scoping, DLQ webhook dampening).
 
-### 5. Portfolio Code Refactor
+### 5. Open-Core Adapter Refactor
 
-- Abstracted Telegram media processing out of `telegram-worker/index.ts` and
-  into a dedicated `services/attachments.ts` file, drastically reducing
-  cyclomatic complexity.
-- Extracted raw database persistence out of `telegram-ingest/index.ts` into a
-  cleaner `services/database.ts` layer.
+- Abstracted the Telegram, OpenAI, and HubSpot integrations behind
+  `SourceAdapter`, `CognitiveAdapter`, and `DestinationAdapter` interfaces in
+  `_shared/adapters/`, so the inbox engine is decoupled from any specific source
+  or destination.
+- Renamed the Edge Functions, database table, and RPC to source-agnostic names
+  (`ingest-webhook`, `event-worker`, `inbox_events`, `claim_pending_events`).
 - Improved overall Separation of Concerns (SoC) for code readability.
 
 ---
 
 ## Verification & Testing Results
 
-All unit and integration tests run successfully:
+The suite is split into offline unit tests and stack-backed integration tests
+(see [docs/testing.md](docs/testing.md)):
 
 ```bash
-deno task test
+deno task test:unit
+deno task test:integration
 ```
 
 ### Outputs
 
-- **Ingestion Tests (6):** Rejects unauthorized webhooks, rejects bloated
+- **Ingestion Unit Tests (6):** Rejects unauthorized webhooks, rejects bloated
   payloads, coerces 64-bit user/chat identifiers cleanly, ignores edited
   messages gracefully, and correctly acknowledges unique constraint violations
   (idempotency).
-- **Worker Tests (10):** Locks pending leads, hits OpenAI structured extraction,
-  performs Contact/Company checks in HubSpot, creates deals, handles cache
-  bypasses, safely executes circuit breakers, routes support requests to the
-  tickets API, handles HubSpot 409 conflict resolutions (TOCTOU), successfully
-  processes media attachments into Supabase Storage, and immediately discards
-  low-confidence LLM hallucinations.
+- **Worker Integration Tests (13):** Locks pending events, hits OpenAI
+  structured extraction, performs Contact/Company checks in HubSpot, creates
+  deals, handles cache bypasses, safely enforces execution timeouts, routes
+  support requests to the tickets API, handles HubSpot 409 conflict resolutions
+  (TOCTOU), successfully processes media attachments into Supabase Storage,
+  ignores terminal states on replay, respects the retry ceiling, and immediately
+  discards low-confidence LLM extractions.
 
-All 16 tests passed. Phase 1 is officially wrapped!
+All 19 tests pass. Phase 1 is officially wrapped!

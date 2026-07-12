@@ -1,6 +1,6 @@
 /**
  * IDTP Core Adapter Interfaces
- * 
+ *
  * These interfaces define the boundaries between the generic inbox engine
  * and the specific source/cognitive/destination integrations.
  */
@@ -45,5 +45,9 @@ export interface DestinationAdapter<T = Record<string, unknown>> {
    * Syncs the structured data and attachment to the target system.
    * Returns the ID of the created/updated destination record.
    */
-  sync(event: NormalizedEvent, extraction: T, attachmentUrl?: string): Promise<string | null>;
+  sync(
+    event: NormalizedEvent,
+    extraction: T,
+    attachmentUrl?: string,
+  ): Promise<string | null>;
 }

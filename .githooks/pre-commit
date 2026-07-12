@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+#
+# Pre-commit secret guard for IDTP.
+#
+# Rejects commits that stage likely live credentials or raw .env files.
+# Enable once per clone with:
+#
+#   git config core.hooksPath .githooks
+#
+set -euo pipefail
+
+# 1. Never allow raw .env files to be staged (.env.example is fine).
+STAGED_FILES=$(git diff --cached --name-only --diff-filter=ACM)
+if printf '%s\n' "$STAGED_FILES" | grep -E '(^|/)\.env$' >/dev/null; then
+  echo "COMMIT REJECTED: raw .env file is staged. Unstage it (git restore --staged <file>)." >&2
+  exit 1
+fi
+
+# 2. Scan added lines for credential-shaped strings.
+ADDED_LINES=$(git diff --cached -U0 --no-color | grep '^+' | grep -v '^+++' || true)
+[ -z "$ADDED_LINES" ] && exit 0
+
+# Ignore obvious placeholders so .env.example and docs stay committable.
+CANDIDATES=$(printf '%s\n' "$ADDED_LINES" \
+  | grep -v -E 'REDACTED|PASTE_YOUR_OWN|your-key-here|your_bot_token|<your-|example|placeholder|mock-|dummy' || true)
+[ -z "$CANDIDATES" ] && exit 0
+
+# Key shapes: OpenAI, HubSpot private app, Telegram bot, Supabase secret, JWT.
+PATTERNS='sk-(proj-)?[A-Za-z0-9_-]{20,}|pat-na[0-9]*-[0-9a-f]{8}-[0-9a-f-]{20,}|[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}|sb_secret_[A-Za-z0-9_-]{16,}|eyJhbGciOi[A-Za-z0-9_.-]{20,}'
+
+if printf '%s\n' "$CANDIDATES" | grep -E "$PATTERNS" >/dev/null; then
+  echo "COMMIT REJECTED: staged changes contain what looks like a live credential:" >&2
+  printf '%s\n' "$CANDIDATES" | grep -E "$PATTERNS" | head -5 | sed 's/^/  /' >&2
+  echo "If this is a false positive, add a placeholder marker (e.g. REDACTED) or adjust .githooks/pre-commit." >&2
+  exit 1
+fi
+
+exit 0

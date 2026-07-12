@@ -126,7 +126,11 @@ export class HubSpotAdapter implements DestinationAdapter<LeadExtraction> {
   private defaultOwnerId: string;
   private baseUrl: string;
 
-  constructor(accessToken: string, defaultOwnerId: string, baseUrl: string = "https://api.hubapi.com/crm/objects/2026-03") {
+  constructor(
+    accessToken: string,
+    defaultOwnerId: string,
+    baseUrl: string = "https://api.hubapi.com/crm/objects/2026-03",
+  ) {
     this.accessToken = accessToken;
     this.defaultOwnerId = defaultOwnerId;
     this.baseUrl = baseUrl;
@@ -139,7 +143,10 @@ export class HubSpotAdapter implements DestinationAdapter<LeadExtraction> {
     };
   }
 
-  private async ensureContact(event: NormalizedEvent, extraction: LeadExtraction): Promise<string> {
+  private async ensureContact(
+    event: NormalizedEvent,
+    extraction: LeadExtraction,
+  ): Promise<string> {
     const searchPayload = {
       filterGroups: [{
         filters: [{
@@ -153,19 +160,24 @@ export class HubSpotAdapter implements DestinationAdapter<LeadExtraction> {
     let contactId = "";
 
     try {
-      const searchResponse = await fetchWithRetry(`${this.baseUrl}/contacts/search`, {
-        method: "POST",
-        headers: this.headers,
-        body: JSON.stringify(searchPayload),
-      });
+      const searchResponse = await fetchWithRetry(
+        `${this.baseUrl}/contacts/search`,
+        {
+          method: "POST",
+          headers: this.headers,
+          body: JSON.stringify(searchPayload),
+        },
+      );
 
       if (searchResponse.ok) {
-        const searchData = await parseJsonResponse<HubSpotSearchResponse>(searchResponse);
+        const searchData = await parseJsonResponse<HubSpotSearchResponse>(
+          searchResponse,
+        );
         if (searchData.results && searchData.results.length > 0) {
           contactId = searchData.results[0].id;
         }
       }
-    } catch (err) {
+    } catch (_err) {
       logger({
         level: "warn",
         service: "HubSpotAdapter",
@@ -189,23 +201,27 @@ export class HubSpotAdapter implements DestinationAdapter<LeadExtraction> {
       }
 
       const result = await executeWithConflictResolution(
-        () => fetchWithRetry(`${this.baseUrl}/contacts`, {
-          method: "POST",
-          headers: this.headers,
-          body: JSON.stringify({ properties: contactProperties }),
-        }),
-        () => fetchWithRetry(`${this.baseUrl}/contacts/search`, {
-          method: "POST",
-          headers: this.headers,
-          body: JSON.stringify(searchPayload),
-        }),
+        () =>
+          fetchWithRetry(`${this.baseUrl}/contacts`, {
+            method: "POST",
+            headers: this.headers,
+            body: JSON.stringify({ properties: contactProperties }),
+          }),
+        () =>
+          fetchWithRetry(`${this.baseUrl}/contacts/search`, {
+            method: "POST",
+            headers: this.headers,
+            body: JSON.stringify(searchPayload),
+          }),
         "Contact",
       );
 
       if (typeof result === "string") return result;
 
-      if (!result.ok) throw new Error("Failed to create Contact record in HubSpot");
-      
+      if (!result.ok) {
+        throw new Error("Failed to create Contact record in HubSpot");
+      }
+
       const createData = await parseJsonResponse<HubSpotCreateResponse>(result);
       contactId = createData.id;
     }
@@ -213,7 +229,9 @@ export class HubSpotAdapter implements DestinationAdapter<LeadExtraction> {
     return contactId;
   }
 
-  private async ensureCompany(extraction: LeadExtraction): Promise<string | null> {
+  private async ensureCompany(
+    extraction: LeadExtraction,
+  ): Promise<string | null> {
     const extractedCompany = extraction.extracted_entities.company_name;
     if (!extractedCompany) return null;
 
@@ -227,41 +245,54 @@ export class HubSpotAdapter implements DestinationAdapter<LeadExtraction> {
       }],
     };
 
-    const searchResponse = await fetchWithRetry(`${this.baseUrl}/companies/search`, {
-      method: "POST",
-      headers: this.headers,
-      body: JSON.stringify(searchPayload),
-    });
+    const searchResponse = await fetchWithRetry(
+      `${this.baseUrl}/companies/search`,
+      {
+        method: "POST",
+        headers: this.headers,
+        body: JSON.stringify(searchPayload),
+      },
+    );
 
     if (searchResponse.ok) {
-      const searchData = await parseJsonResponse<HubSpotSearchResponse>(searchResponse);
+      const searchData = await parseJsonResponse<HubSpotSearchResponse>(
+        searchResponse,
+      );
       if (searchData.results && searchData.results.length > 0) {
         return searchData.results[0].id;
       }
     }
 
     const result = await executeWithConflictResolution(
-      () => fetchWithRetry(`${this.baseUrl}/companies`, {
-        method: "POST",
-        headers: this.headers,
-        body: JSON.stringify({ properties: { name: extractedCompany } }),
-      }),
-      () => fetchWithRetry(`${this.baseUrl}/companies/search`, {
-        method: "POST",
-        headers: this.headers,
-        body: JSON.stringify(searchPayload),
-      }),
+      () =>
+        fetchWithRetry(`${this.baseUrl}/companies`, {
+          method: "POST",
+          headers: this.headers,
+          body: JSON.stringify({ properties: { name: extractedCompany } }),
+        }),
+      () =>
+        fetchWithRetry(`${this.baseUrl}/companies/search`, {
+          method: "POST",
+          headers: this.headers,
+          body: JSON.stringify(searchPayload),
+        }),
       "Company",
     );
 
     if (typeof result === "string") return result;
-    if (!result.ok) throw new Error("Failed to create Company record in HubSpot");
-    
+    if (!result.ok) {
+      throw new Error("Failed to create Company record in HubSpot");
+    }
+
     const data = await parseJsonResponse<HubSpotCreateResponse>(result);
     return data.id;
   }
 
-  async sync(event: NormalizedEvent, extraction: LeadExtraction, attachmentUrl?: string): Promise<string | null> {
+  async sync(
+    event: NormalizedEvent,
+    extraction: LeadExtraction,
+    attachmentUrl?: string,
+  ): Promise<string | null> {
     try {
       logger({
         level: "info",
@@ -274,14 +305,28 @@ export class HubSpotAdapter implements DestinationAdapter<LeadExtraction> {
       const companyId = await this.ensureCompany(extraction);
 
       if (extraction.triage_category === "support_request") {
-        return await this.createTicket(event, extraction, contactId, companyId, attachmentUrl);
+        return await this.createTicket(
+          event,
+          extraction,
+          contactId,
+          companyId,
+          attachmentUrl,
+        );
       } else if (extraction.triage_category === "sales_lead") {
-        return await this.createDeal(event, extraction, contactId, companyId, attachmentUrl);
+        return await this.createDeal(
+          event,
+          extraction,
+          contactId,
+          companyId,
+          attachmentUrl,
+        );
       }
-      
+
       return null;
     } catch (err: unknown) {
-      const errorInstance = err instanceof Error ? err : new Error("Unknown HubSpot sync error");
+      const errorInstance = err instanceof Error
+        ? err
+        : new Error("Unknown HubSpot sync error");
       logger({
         level: "error",
         service: "HubSpotAdapter",
@@ -297,7 +342,7 @@ export class HubSpotAdapter implements DestinationAdapter<LeadExtraction> {
     extraction: LeadExtraction,
     contactId: string,
     companyId: string | null,
-    attachmentUrl?: string
+    attachmentUrl?: string,
   ): Promise<string> {
     const tags = extraction.extracted_entities.technical_tags.length > 0
       ? extraction.extracted_entities.technical_tags.join(", ")
@@ -311,14 +356,16 @@ Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
     `.trim();
 
     if (attachmentUrl) {
-      enrichedDescription += `\n\nAttachment: [View securely in Supabase](${attachmentUrl})`;
+      enrichedDescription +=
+        `\n\nAttachment: [View securely in Supabase](${attachmentUrl})`;
     }
 
     const dealName = extraction.extracted_entities.company_name
       ? `Inbound Lead: ${extraction.extracted_entities.company_name}`
       : `Inbound Lead: ${event.source_actor_name}`;
 
-    const dealAmount = typeof extraction.extracted_entities.estimated_budget === "number"
+    const dealAmount =
+      typeof extraction.extracted_entities.estimated_budget === "number"
         ? extraction.extracted_entities.estimated_budget.toString()
         : undefined;
 
@@ -330,7 +377,10 @@ Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
     if (companyId) {
       associations.push({
         to: { id: companyId },
-        types: [{ associationCategory: "HUBSPOT_DEFINED", associationTypeId: 5 }],
+        types: [{
+          associationCategory: "HUBSPOT_DEFINED",
+          associationTypeId: 5,
+        }],
       });
     }
 
@@ -346,8 +396,10 @@ Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
         telegram_chat_id: event.source_channel_id,
         telegram_message_id: event.source_message_id,
         tech_stack: tags,
-        estimated_timeline: extraction.extracted_entities.estimated_timeline ?? undefined,
-        is_recurring_revenue: extraction.extracted_entities.is_recurring_revenue,
+        estimated_timeline: extraction.extracted_entities.estimated_timeline ??
+          undefined,
+        is_recurring_revenue:
+          extraction.extracted_entities.is_recurring_revenue,
         urgency: extraction.urgency,
       },
       associations,
@@ -369,7 +421,7 @@ Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
     extraction: LeadExtraction,
     contactId: string,
     companyId: string | null,
-    attachmentUrl?: string
+    attachmentUrl?: string,
   ): Promise<string> {
     let enrichedDescription = `
 *Source Context:*
@@ -379,7 +431,8 @@ Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
     `.trim();
 
     if (attachmentUrl) {
-      enrichedDescription += `\n\nAttachment: [View securely in Supabase](${attachmentUrl})`;
+      enrichedDescription +=
+        `\n\nAttachment: [View securely in Supabase](${attachmentUrl})`;
     }
 
     const subject = extraction.extracted_entities.company_name
@@ -392,13 +445,19 @@ Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
 
     const associations: TicketPayload["associations"] = [{
       to: { id: contactId },
-      types: [{ associationCategory: "HUBSPOT_DEFINED", associationTypeId: 16 }],
+      types: [{
+        associationCategory: "HUBSPOT_DEFINED",
+        associationTypeId: 16,
+      }],
     }];
 
     if (companyId) {
       associations.push({
         to: { id: companyId },
-        types: [{ associationCategory: "HUBSPOT_DEFINED", associationTypeId: 26 }],
+        types: [{
+          associationCategory: "HUBSPOT_DEFINED",
+          associationTypeId: 26,
+        }],
       });
     }
 

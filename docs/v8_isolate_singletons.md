@@ -2,14 +2,15 @@
 
 ## The Core Question
 
-> Is it safe to cache a Supabase client at the module level in an Edge Function, or does the warm V8 isolate pool create a state leakage risk?
+> Is it safe to cache a Supabase client at the module level in an Edge Function,
+> or does the warm V8 isolate pool create a state leakage risk?
 
 ## What Supabase Edge Functions Actually Do
 
-Supabase Edge Functions run on Deno Deploy, which uses a pool of **warm V8 isolates**.
-When a request arrives, the runtime may reuse an existing isolate rather than
-cold-starting a new one. This means module-level variables persist across
-invocations:
+Supabase Edge Functions run on Deno Deploy, which uses a pool of **warm V8
+isolates**. When a request arrives, the runtime may reuse an existing isolate
+rather than cold-starting a new one. This means module-level variables persist
+across invocations:
 
 ```typescript
 // This variable survives between requests in a warm isolate
@@ -67,9 +68,9 @@ wrapper. Under the hood, it:
    service role key).
 
 The two arguments — `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` — are
-injected by the Supabase runtime itself. They are immutable for the lifetime of a
-function deployment. A new deployment creates new isolates with fresh environment
-variables, so stale credentials cannot survive a rotation.
+injected by the Supabase runtime itself. They are immutable for the lifetime of
+a function deployment. A new deployment creates new isolates with fresh
+environment variables, so stale credentials cannot survive a rotation.
 
 **The practical risk is zero.** Caching this client saves ~1–2ms of object
 allocation per invocation with no correctness trade-off.
@@ -122,14 +123,14 @@ request in the same isolate, corrupting trace correlation.
 
 ## The Decision Framework
 
-| What you're caching | Safe to singleton? | Reason |
-|:---|:---|:---|
-| Stateless HTTP client with immutable config | **Yes** | No mutable state, credentials don't expire within a deployment |
-| Client with expiring OAuth/JWT tokens | **No** | Token expiry is invisible to the cache |
-| Database connection pool | **No** | Connections go stale across isolate sleep cycles |
-| Per-request state (headers, trace IDs) | **No** | State bleeds across unrelated requests |
-| Parsed configuration from env vars | **Yes** | Env vars are immutable per deployment |
-| In-memory LRU cache | **Depends** | Safe if bounded and the data doesn't need cross-isolate consistency |
+| What you're caching                         | Safe to singleton? | Reason                                                              |
+| :------------------------------------------ | :----------------- | :------------------------------------------------------------------ |
+| Stateless HTTP client with immutable config | **Yes**            | No mutable state, credentials don't expire within a deployment      |
+| Client with expiring OAuth/JWT tokens       | **No**             | Token expiry is invisible to the cache                              |
+| Database connection pool                    | **No**             | Connections go stale across isolate sleep cycles                    |
+| Per-request state (headers, trace IDs)      | **No**             | State bleeds across unrelated requests                              |
+| Parsed configuration from env vars          | **Yes**            | Env vars are immutable per deployment                               |
+| In-memory LRU cache                         | **Depends**        | Safe if bounded and the data doesn't need cross-isolate consistency |
 
 ---
 
@@ -144,7 +145,8 @@ are a performance optimization with a narrow correctness contract:
 The Supabase admin client satisfies both constraints. An OAuth-authenticated
 third-party client does not.
 
-When evaluating whether to cache a client at the module level, ask two questions:
+When evaluating whether to cache a client at the module level, ask two
+questions:
 
 1. **Can the constructor arguments change between invocations?** If yes, don't
    cache, or make the cache key-aware.

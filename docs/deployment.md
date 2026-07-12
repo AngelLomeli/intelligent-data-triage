@@ -4,7 +4,9 @@ This guide outlines the steps required to deploy the Intelligent Data Triage
 Platform (IDTP) to a production environment using Supabase and Deno Edge
 Functions.
 
-> **Note:** This guide covers deploying the default **Telegram-to-HubSpot Reference Implementation**. The core inbox architecture remains the same for custom ingestion or sync adapters.
+> **Note:** This guide covers deploying the default **Telegram-to-HubSpot
+> Reference Implementation**. The core inbox architecture remains the same for
+> custom ingestion or sync adapters.
 
 ## Prerequisites
 
@@ -43,7 +45,7 @@ We have provided an automated script to provision these properties via the
 HubSpot API.
 
 1. Ensure your `.env` file (or terminal environment) contains your
-   `HUBSPOT_API_KEY`.
+   `HUBSPOT_ACCESS_TOKEN`.
 2. Run the setup script:
 
 ```bash
@@ -68,8 +70,11 @@ Set the external API keys for the Edge Functions:
 ```bash
 supabase secrets set TELEGRAM_BOT_TOKEN="your_bot_token"
 supabase secrets set TELEGRAM_BOT_WEBHOOK_SECRET="your_custom_webhook_secret"
+supabase secrets set INTERNAL_WEBHOOK_SECRET="your_internal_webhook_secret"
 supabase secrets set OPENAI_API_KEY="sk-..."
-supabase secrets set HUBSPOT_API_KEY="pat-..."
+supabase secrets set HUBSPOT_ACCESS_TOKEN="pat-..."
+supabase secrets set HUBSPOT_DEFAULT_OWNER_ID="12345678"
+supabase secrets set ENVIRONMENT="production"
 ```
 
 _(See `docs/secrets.md` for a comprehensive breakdown of all required
@@ -81,21 +86,24 @@ The `pg_net` extension uses the Supabase Vault to securely store the URL and
 token required to ping the worker function.
 
 1. Go to your Supabase Dashboard -> **Settings** -> **API**. Note your **Project
-   URL** and **`anon` public key**.
+   URL**.
 2. Go to the **SQL Editor** in the dashboard and execute the following to store
-   the secrets in the Vault:
+   the secrets in the Vault. The token value **must match** the
+   `INTERNAL_WEBHOOK_SECRET` you set as an Edge Function secret above —
+   otherwise the worker will reject the database's wake-up pings and the
+   pipeline will stall silently:
 
 ```sql
 -- Store the URL of your worker function
 select vault.create_secret(
-  'https://<your-project-ref>.supabase.co/functions/v1/telegram-worker',
-  'telegram_worker_url'
+  'https://<your-project-ref>.supabase.co/functions/v1/event-worker',
+  'event_worker_url'
 );
 
--- Store the anon key to authorize the internal ping
+-- Store your INTERNAL_WEBHOOK_SECRET so pg_net can authenticate to the worker
 select vault.create_secret(
-  '<your-anon-public-key>',
-  'telegram_worker_token'
+  '<your-INTERNAL_WEBHOOK_SECRET-value>',
+  'event_worker_token'
 );
 ```
 
@@ -106,24 +114,26 @@ select vault.create_secret(
 Deploy both the ingestion endpoint and the background worker to the edge:
 
 ```bash
-supabase functions deploy telegram-ingest --no-verify-jwt
-supabase functions deploy telegram-worker
+supabase functions deploy ingest-webhook --no-verify-jwt
+supabase functions deploy event-worker --no-verify-jwt
 ```
 
-_Note: `telegram-ingest` requires the `--no-verify-jwt` flag because Telegram
+_Note: `ingest-webhook` requires the `--no-verify-jwt` flag because Telegram
 cannot natively sign payloads with a Supabase JWT. It authenticates using the
-`X-Telegram-Bot-Api-Secret-Token` header instead._
+`X-Telegram-Bot-Api-Secret-Token` header instead. `event-worker` likewise
+authenticates via the `X-Internal-Webhook-Secret` header injected by `pg_net`
+from the Vault._
 
 ---
 
 ## 5. Connect Telegram
 
 Configure the Telegram webhook endpoint. Execute the following `curl` command to
-register your deployed `telegram-ingest` function with the Telegram API,
-passing the secret token you defined earlier.
+register your deployed `ingest-webhook` function with the Telegram API, passing
+the secret token you defined earlier.
 
 ```bash
-curl -F "url=https://<your-project-ref>.supabase.co/functions/v1/telegram-ingest" \
+curl -F "url=https://<your-project-ref>.supabase.co/functions/v1/ingest-webhook" \
      -F "secret_token=your_custom_webhook_secret" \
      https://api.telegram.org/bot<your_bot_token>/setWebhook
 ```

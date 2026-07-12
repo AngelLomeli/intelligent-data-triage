@@ -6,7 +6,8 @@ Because this architecture bridges local development, edge computing, and
 background database triggers (`pg_net`), it is critical to understand **where**
 each secret needs to be stored depending on your environment.
 
-> **Note:** This guide covers the secrets required for the default **Telegram-to-HubSpot Reference Implementation**.
+> **Note:** This guide covers the secrets required for the default
+> **Telegram-to-HubSpot Reference Implementation**.
 
 ---
 
@@ -15,14 +16,14 @@ each secret needs to be stored depending on your environment.
 Below is a breakdown of the variables found in `supabase/functions/.env.example`
 and what they do:
 
-| Variable                      | Purpose                                                                                                                 |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `TELEGRAM_BOT_TOKEN`          | Used by the worker to securely download media attachments from Telegram servers.                                        |
-| `TELEGRAM_BOT_WEBHOOK_SECRET` | A user-defined cryptographic secret. Used to verify that inbound webhooks securely originated from Telegram.              |
-| `INTERNAL_WEBHOOK_SECRET`     | A user-defined cryptographic secret. Used by the database (`pg_net`) to securely signal the worker edge function.       |
-| `OPENAI_API_KEY`              | Your standard OpenAI API key (`sk-proj-...`). Required for the extraction engine.                                       |
-| `HUBSPOT_ACCESS_TOKEN`        | Your HubSpot Private App token (`pat-na...`). Used to sync extracted data into your CRM.                                |
-| `HUBSPOT_DEFAULT_OWNER_ID`    | The numeric ID of the HubSpot user who should be assigned new Deals and Contacts by default.                            |
+| Variable                      | Purpose                                                                                                           |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `TELEGRAM_BOT_TOKEN`          | Used by the worker to securely download media attachments from Telegram servers.                                  |
+| `TELEGRAM_BOT_WEBHOOK_SECRET` | A user-defined cryptographic secret. Used to verify that inbound webhooks securely originated from Telegram.      |
+| `INTERNAL_WEBHOOK_SECRET`     | A user-defined cryptographic secret. Used by the database (`pg_net`) to securely signal the worker edge function. |
+| `OPENAI_API_KEY`              | Your standard OpenAI API key (`sk-proj-...`). Required for the extraction engine.                                 |
+| `HUBSPOT_ACCESS_TOKEN`        | Your HubSpot Private App token (`pat-na...`). Used to sync extracted data into your CRM.                          |
+| `HUBSPOT_DEFAULT_OWNER_ID`    | The numeric ID of the HubSpot user who should be assigned new Deals and Contacts by default.                      |
 
 ---
 
@@ -71,13 +72,19 @@ You must store these in the Supabase Vault so the database can access them:
 ```sql
 -- Store the URL of your worker function
 select vault.create_secret(
-  'https://<your-project-ref>.supabase.co/functions/v1/telegram-worker',
-  'telegram_worker_url'
+  'https://<your-project-ref>.supabase.co/functions/v1/event-worker',
+  'event_worker_url'
 );
 
 -- Store your INTERNAL_WEBHOOK_SECRET here so pg_net can use it to signal the worker
 select vault.create_secret(
   '<your-INTERNAL_WEBHOOK_SECRET-value>',
-  'telegram_worker_token'
+  'event_worker_token'
 );
 ```
+
+> **Important:** The vault secret names must be exactly `event_worker_url` and
+> `event_worker_token` — these are the names the
+> `public.invoke_worker_webhook()` function looks up. If they are missing, the
+> function falls back to local-development defaults and the worker will never be
+> signaled in production.

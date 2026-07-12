@@ -28,7 +28,7 @@ export type LeadExtraction = {
 
 export class OpenAIAdapter implements CognitiveAdapter<LeadExtraction> {
   private apiKey: string;
-  
+
   constructor(apiKey: string) {
     this.apiKey = apiKey;
   }

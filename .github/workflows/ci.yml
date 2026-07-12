@@ -8,36 +8,68 @@ on:
     branches: ["main"]
 
 jobs:
-  test:
-    name: Lint, Format, and Test
+  lint-and-unit:
+    name: Lint, Format, and Unit Tests
     runs-on: ubuntu-latest
 
     steps:
-      # 1. Check out the repository code into the CI runner
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      # 2. Install the Deno runtime environment
       - name: Setup Deno
         uses: denoland/setup-deno@v2
         with:
-          deno-version: v2.x # Pin to Deno v2.x
+          deno-version: v2.x
 
-      # 3. Verify Code Formatting (fails if files aren't formatted cleanly)
       - name: Check Formatting
         run: deno fmt --check
 
-      # 4. Run the Linter to catch syntax and style errors
       - name: Run Linter
         run: deno lint
 
-      # 5. Prepare Environment Variables for Offline Tests
-      # The tests expect a local .env file. Since we don't commit our real .env,
-      # we simply copy the example file to satisfy the file requirement.
-      - name: Prepare Test Environment
-        run: cp supabase/functions/.env.example supabase/functions/.env
+      # Unit tests are fully offline and require no environment file.
+      - name: Run Unit Tests
+        run: deno task test:unit
 
-      # 6. Execute the Test Suite
-      # This runs the exact same 'deno task test' command you use locally.
-      - name: Run Tests
-        run: deno task test
+  integration:
+    name: Integration Tests (local Supabase stack)
+    runs-on: ubuntu-latest
+    needs: lint-and-unit
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      # Starts local Postgres/PostgREST/Storage and applies migrations + seed.
+      # Studio and other services the tests don't touch are excluded for speed.
+      - name: Start Supabase Stack
+        run: supabase start -x studio,imgproxy,inbucket,realtime,logflare,vector,edge-runtime
+
+      # The integration tests only need the local service-role key.
+      # Older CLI versions emit SERVICE_ROLE_KEY; newer ones emit SB_SECRET_KEY.
+      - name: Provision Test Environment
+        run: |
+          KEY=$(supabase status -o env | grep -E '^(SERVICE_ROLE_KEY|SB_SECRET_KEY)=' | head -1 | cut -d= -f2- | tr -d '"')
+          if [ -z "$KEY" ]; then
+            echo "Failed to extract local service role key from 'supabase status'." >&2
+            supabase status -o env >&2
+            exit 1
+          fi
+          echo "TEST_SUPABASE_SERVICE_ROLE_KEY=$KEY" > supabase/functions/.env
+
+      - name: Run Integration Tests
+        run: deno task test:integration
+
+      - name: Stop Supabase Stack
+        if: always()
+        run: supabase stop
