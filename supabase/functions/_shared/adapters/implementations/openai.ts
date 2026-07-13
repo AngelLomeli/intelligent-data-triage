@@ -46,7 +46,7 @@ export class OpenAIAdapter implements CognitiveAdapter<LeadExtraction> {
 
       const openai = new OpenAI({ apiKey: this.apiKey });
 
-      const systemPrompt = `
+      const instructions = `
 You are an elite B2B CRM data extraction engine.
 Your job is to read freeform messages from a community and convert them into structured sales qualification data.
 
@@ -58,15 +58,16 @@ CRITICAL INSTRUCTIONS:
 5. If the message is complete gibberish, a bot command, or clearly not a business inquiry, set triage_category to "spam_or_noise" and assign a low confidence_score.
 `;
 
-      const completion = await openai.chat.completions.create({
+      // Responses API (the recommended surface for new integrations since
+      // 2025). The static `instructions` + schema prefix also maximizes
+      // prompt-cache hits across the high-volume extraction calls.
+      const response = await openai.responses.create({
         model: "gpt-5.4-mini",
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: message },
-        ],
-        response_format: {
-          type: "json_schema",
-          json_schema: {
+        instructions,
+        input: message,
+        text: {
+          format: {
+            type: "json_schema",
             name: "lead_qualification_extraction",
             strict: true,
             schema: {
@@ -160,7 +161,7 @@ CRITICAL INSTRUCTIONS:
         },
       });
 
-      const rawContent = completion.choices[0]?.message?.content;
+      const rawContent = response.output_text;
 
       if (!rawContent) {
         throw new Error("OpenAI returned empty content.");

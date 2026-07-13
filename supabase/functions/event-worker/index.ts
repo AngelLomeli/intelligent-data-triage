@@ -22,7 +22,22 @@ import type {
   SourceAdapter,
 } from "../_shared/adapters/types.ts";
 
-const TEN_YEARS_IN_SECONDS = 315360000;
+/**
+ * Attachment links pasted into CRM records expire after one year. The
+ * attachment's job is to support triage and the sales/support cycle that
+ * follows — measured in weeks, not decades. A bounded lifetime caps the
+ * exposure of what is effectively an unrevocable public link, and lines up
+ * with storage retention (see docs/costs.md).
+ */
+const SIGNED_URL_TTL_SECONDS = 31536000; // 1 year
+
+/**
+ * Version tag for the cached LLM extraction payload stored in
+ * `extracted_entities`. The worker only reuses a cached extraction whose tag
+ * matches this constant; any mismatch triggers a fresh extraction. Bump this
+ * whenever the LeadExtraction shape changes so stale caches are invalidated.
+ */
+export const EXTRACTION_SCHEMA_VERSION = "1.0";
 
 type AppConfig = {
   environment: string;
@@ -99,7 +114,7 @@ async function processMedia(
   const { data: signedUrlData, error: signedUrlError } = await supabaseAdmin
     .storage
     .from("event_attachments")
-    .createSignedUrl(storagePath, TEN_YEARS_IN_SECONDS);
+    .createSignedUrl(storagePath, SIGNED_URL_TTL_SECONDS);
 
   if (signedUrlError) throw signedUrlError;
 
@@ -134,11 +149,12 @@ async function processAndEnrichEvent(
     let extraction: LeadExtraction;
 
     const cached = meta.extractedEntities;
-    if (cached && cached.schema_version === "2.0") {
+    if (cached && cached.schema_version === EXTRACTION_SCHEMA_VERSION) {
       logger({
         level: "info",
         service: "Event_Worker",
-        message: `Utilizing cached extraction (v2.0) for row ${rowId}.`,
+        message:
+          `Utilizing cached extraction (v${EXTRACTION_SCHEMA_VERSION}) for row ${rowId}.`,
       });
       extraction = cached as unknown as LeadExtraction;
     } else {
@@ -189,8 +205,8 @@ async function processAndEnrichEvent(
       } catch (error: unknown) {
         // A media failure must not strand the row in 'processing': mark it
         // failed via the normal final update below, which also caches the
-        // extraction (schema_version 2.0) so the bounded retry redoes only
-        // the media transfer, not the paid LLM call.
+        // extraction (EXTRACTION_SCHEMA_VERSION) so the bounded retry redoes
+        // only the media transfer, not the paid LLM call.
         finalSyncStatus = "failed";
         syncError = error instanceof Error
           ? `Media processing failed: ${error.message}`
@@ -232,7 +248,7 @@ async function processAndEnrichEvent(
         intent: extraction.triage_category,
         urgency: extraction.urgency,
         extracted_entities: {
-          schema_version: "2.0",
+          schema_version: EXTRACTION_SCHEMA_VERSION,
           ...extraction,
         },
         sync_status: finalSyncStatus,

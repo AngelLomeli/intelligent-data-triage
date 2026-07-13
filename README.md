@@ -85,6 +85,20 @@ Here is how this **Database-Native Inbox Processing** works in practice:
 | Long webhook latency        | Immediate acknowledgement              |
 | Duplicate retry risk        | Idempotent processing                  |
 
+## Operating Cost
+
+**$25/month flat, plus roughly $1.50 per 1,000 leads processed.** The Supabase
+Pro plan is the floor and the per-lead LLM cost is a fraction of a cent — unlike
+per-operation automation platforms, cost does not scale with every step of every
+run. Full methodology, scenarios, and sources in [docs/costs.md](docs/costs.md).
+
+## Roadmap
+
+This release is the database-native reference implementation. The dispatch
+internals are planned to migrate to Supabase Queues (pgmq) — the reasoning is
+documented in [docs/pgnet_vs_cdc.md](docs/pgnet_vs_cdc.md) and the plan in
+[ROADMAP.md](ROADMAP.md).
+
 ## Resiliency & High-Traffic Concurrency Control
 
 The processing pipeline is designed to remain responsive under burst traffic

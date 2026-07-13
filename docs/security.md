@@ -100,3 +100,21 @@ git config core.hooksPath .githooks
 The hook is a guard, not a guarantee — it only sees staged diffs. If a real
 credential ever lands in a commit (even one later deleted), treat it as
 compromised and rotate it; history rewrites are secondary to rotation.
+
+---
+
+## 6. Attachment Links (Signed URL lifetime)
+
+Media attachments are stored in the private `event_attachments` bucket, and a
+**signed URL valid for one year** is embedded in the corresponding HubSpot
+Deal/Ticket description. Understand the tradeoff:
+
+- A signed URL is bearer access: anyone holding the link can fetch the file
+  until it expires. Individual links cannot be revoked — only deleting the
+  underlying object kills them.
+- One year covers the realistic sales/support lifecycle the attachment supports,
+  while capping the exposure tail. It also aligns with applying a storage
+  retention policy (see `docs/costs.md`): purged objects and expired links die
+  together instead of leaving a decade of dead references.
+- If a client requires revocable or shorter-lived access, replace the embedded
+  link with a small authenticated redirect endpoint that re-signs on demand.

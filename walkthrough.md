@@ -34,7 +34,8 @@ core architectural components are passing verification tests.
 - Setup private `event_attachments` Supabase Storage bucket.
 - Refactored Telegram media fetching to pipe `ReadableStream` directly into
   Storage, bypassing V8 memory exhaustion crashes.
-- Implemented long-lived Signed URLs injected into HubSpot Deal descriptions.
+- Implemented one-year Signed URLs injected into HubSpot Deal descriptions
+  (lifetime rationale in `docs/security.md` §6).
 
 ### 4. Logging & Configuration Hardening
 

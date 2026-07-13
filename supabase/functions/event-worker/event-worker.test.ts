@@ -47,6 +47,38 @@ function setupWorkerEnvironment() {
   };
 }
 
+/**
+ * Builds a Responses API payload (the surface the adapter now calls) whose
+ * output_text resolves to the given extraction object.
+ */
+function openAiResponsesPayload(extraction: unknown): string {
+  return JSON.stringify({
+    id: "resp_mock",
+    object: "response",
+    created_at: 0,
+    status: "completed",
+    model: "gpt-5.4-mini",
+    error: null,
+    incomplete_details: null,
+    output: [
+      {
+        id: "msg_mock",
+        type: "message",
+        role: "assistant",
+        status: "completed",
+        content: [
+          {
+            type: "output_text",
+            text: JSON.stringify(extraction),
+            annotations: [],
+          },
+        ],
+      },
+    ],
+    usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+  });
+}
+
 // Add a variable to capture the background promise
 let activeBackgroundTask: Promise<unknown> | null = null;
 
@@ -114,9 +146,7 @@ Deno.test("Worker Router - Processes Lead, Hits APIs, and Updates DB", async ():
       };
       return Promise.resolve(
         new Response(
-          JSON.stringify({
-            choices: [{ message: { content: JSON.stringify(mockExtraction) } }],
-          }),
+          openAiResponsesPayload(mockExtraction),
           {
             status: 200,
             headers: { "Content-Type": "application/json" },
@@ -425,9 +455,7 @@ Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> =>
       };
       return Promise.resolve(
         new Response(
-          JSON.stringify({
-            choices: [{ message: { content: JSON.stringify(mockExtraction) } }],
-          }),
+          openAiResponsesPayload(mockExtraction),
           {
             status: 200,
             headers: { "Content-Type": "application/json" },
@@ -481,7 +509,7 @@ Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> =>
         raw_payload: "We have a 50k budget.",
         sync_status: "pending",
         extracted_entities: {
-          schema_version: "1.0", // Intentionally old to trigger OpenAI bypass
+          schema_version: "0.9", // Intentionally stale to force re-extraction
           triage_category: "sales_lead",
           urgency: "high",
           lead_pain_point: "Needs automation.",
@@ -534,11 +562,11 @@ Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> =>
     assertEquals(
       openaiCalled,
       true,
-      "OpenAI should have been called because schema_version was 1.0 (mismatch).",
+      "OpenAI should have been called because schema_version was 0.9 (mismatch).",
     );
     assertEquals(hubspotCalled, true);
 
-    // Now test a valid v2.0 cache
+    // Now test a valid current-version cache
     openaiCalled = false;
     hubspotCalled = false;
 
@@ -547,7 +575,7 @@ Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> =>
       .update({
         sync_status: "pending",
         extracted_entities: {
-          schema_version: "2.0",
+          schema_version: "1.0",
           triage_category: "sales_lead",
           urgency: "high",
           lead_pain_point: "Needs automation.",
@@ -596,7 +624,7 @@ Deno.test("Worker Router - Idempotency Cache Bypass", async (): Promise<void> =>
     assertEquals(
       openaiCalled,
       false,
-      "OpenAI should NOT have been called because schema_version was 2.0 (match).",
+      "OpenAI should NOT have been called because schema_version was 1.0 (match).",
     );
     assertEquals(hubspotCalled, true);
   } finally {
@@ -644,9 +672,7 @@ Deno.test("Worker Router - Routes Support Requests to Tickets API", async (): Pr
       };
       return Promise.resolve(
         new Response(
-          JSON.stringify({
-            choices: [{ message: { content: JSON.stringify(mockExtraction) } }],
-          }),
+          openAiResponsesPayload(mockExtraction),
           {
             status: 200,
             headers: { "Content-Type": "application/json" },
@@ -826,9 +852,7 @@ Deno.test("Worker Router - Low Confidence Discard", async (): Promise<void> => {
       };
       return Promise.resolve(
         new Response(
-          JSON.stringify({
-            choices: [{ message: { content: JSON.stringify(mockExtraction) } }],
-          }),
+          openAiResponsesPayload(mockExtraction),
           {
             status: 200,
             headers: { "Content-Type": "application/json" },
@@ -931,9 +955,7 @@ Deno.test("Worker Router - HubSpot 409 Conflict Resolution", async (): Promise<v
       };
       return Promise.resolve(
         new Response(
-          JSON.stringify({
-            choices: [{ message: { content: JSON.stringify(mockExtraction) } }],
-          }),
+          openAiResponsesPayload(mockExtraction),
           {
             status: 200,
             headers: { "Content-Type": "application/json" },
@@ -1072,12 +1094,10 @@ Deno.test("Worker Router - Processes Media Attachments", async (): Promise<void>
         },
       };
       return Promise.resolve(
-        new Response(
-          JSON.stringify({
-            choices: [{ message: { content: JSON.stringify(mockExtraction) } }],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
+        new Response(openAiResponsesPayload(mockExtraction), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
       );
     }
 
@@ -1221,12 +1241,10 @@ Deno.test("Worker Router - HubSpot 409 Company Conflict Fallback", async (): Pro
         },
       };
       return Promise.resolve(
-        new Response(
-          JSON.stringify({
-            choices: [{ message: { content: JSON.stringify(mockExtraction) } }],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
+        new Response(openAiResponsesPayload(mockExtraction), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
       );
     }
 
@@ -1473,12 +1491,10 @@ Deno.test("Worker Router - Attempt Accounting on Persistent Destination Failure"
         },
       };
       return Promise.resolve(
-        new Response(
-          JSON.stringify({
-            choices: [{ message: { content: JSON.stringify(mockExtraction) } }],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
+        new Response(openAiResponsesPayload(mockExtraction), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
       );
     }
 
@@ -1582,7 +1598,7 @@ Deno.test("Worker Router - Attempt Accounting on Persistent Destination Failure"
     assertEquals(
       openaiCalls,
       1,
-      "Retry must reuse the cached v2.0 extraction instead of paying for a new one.",
+      "Retry must reuse the cached extraction instead of paying for a new one.",
     );
   } finally {
     if (testRowId) {
@@ -1632,12 +1648,10 @@ Deno.test("Worker Router - Media Failure Marks Row Failed and Recovers on Retry"
         },
       };
       return Promise.resolve(
-        new Response(
-          JSON.stringify({
-            choices: [{ message: { content: JSON.stringify(mockExtraction) } }],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
+        new Response(openAiResponsesPayload(mockExtraction), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
       );
     }
 
@@ -1754,7 +1768,7 @@ Deno.test("Worker Router - Media Failure Marks Row Failed and Recovers on Retry"
     assertEquals(
       (afterFirst?.extracted_entities as { schema_version?: string })
         ?.schema_version,
-      "2.0",
+      "1.0",
       "Extraction must be cached on media failure so the retry skips OpenAI.",
     );
     assertEquals(
