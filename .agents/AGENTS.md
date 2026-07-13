@@ -34,6 +34,11 @@ logger({
 
 - Never perform bulk status updates without `FOR UPDATE SKIP LOCKED` to prevent
   concurrent isolates from executing duplicate workloads.
+- **Attempt accounting:** `retry_count` counts processing attempts and is
+  incremented in exactly one place — `claim_pending_events`, at claim time.
+  Never add increments to individual failure paths in the worker: per-path
+  accounting misses paths (a crashed isolate writes nothing at all), and any
+  missed path lets the DLQ sweeper requeue the row forever.
 - Avoid deleting rows. Always utilize terminal states (`synced`, `failed`,
   `ignored`) for accurate observability and dead-letter queue sweeps.
 - **Dead-Letter Queue (DLQ) Amplification:** Never use `FOR EACH ROW` triggers

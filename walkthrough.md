@@ -74,12 +74,15 @@ deno task test:integration
   payloads, coerces 64-bit user/chat identifiers cleanly, ignores edited
   messages gracefully, and correctly acknowledges unique constraint violations
   (idempotency).
-- **Worker Integration Tests (13):** Locks pending events, hits OpenAI
+- **Worker Integration Tests (15):** Locks pending events, hits OpenAI
   structured extraction, performs Contact/Company checks in HubSpot, creates
   deals, handles cache bypasses, safely enforces execution timeouts, routes
   support requests to the tickets API, handles HubSpot 409 conflict resolutions
   (TOCTOU), successfully processes media attachments into Supabase Storage,
-  ignores terminal states on replay, respects the retry ceiling, and immediately
-  discards low-confidence LLM extractions.
+  ignores terminal states on replay, respects the retry ceiling, counts every
+  processing attempt at claim time (bounding persistent failures at 5 attempts
+  while reusing cached extractions), marks media-transfer failures as `failed`
+  and recovers them on the next bounded attempt, and immediately discards
+  low-confidence LLM extractions.
 
-All 19 tests pass. Phase 1 is officially wrapped!
+All 21 tests pass. Phase 1 is officially wrapped!

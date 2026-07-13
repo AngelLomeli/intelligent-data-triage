@@ -1436,3 +1436,367 @@ Deno.test("Worker Router - Ignore Terminal States on Replay", async (): Promise<
     teardown();
   }
 });
+
+Deno.test("Worker Router - Attempt Accounting on Persistent Destination Failure", async (): Promise<void> => {
+  const { testDbClient, originalFetch, teardown } = setupWorkerEnvironment();
+  let testRowId: string | null = null;
+  let openaiCalls = 0;
+
+  globalThis.fetch = (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const url = typeof input === "string"
+      ? input
+      : input instanceof URL
+      ? input.toString()
+      : input.url;
+
+    if (url.includes("127.0.0.1:54321") || url.includes("localhost:54321")) {
+      return originalFetch(input, init);
+    }
+
+    if (url.includes("api.openai.com")) {
+      openaiCalls++;
+      const mockExtraction = {
+        triage_category: "sales_lead",
+        urgency: "high",
+        lead_pain_point: "Persistent failure test",
+        confidence_score: 0.95,
+        extracted_entities: {
+          estimated_budget: 50000,
+          estimated_timeline: "ASAP",
+          company_name: null,
+          technical_tags: [],
+          project_type: "other",
+          is_recurring_revenue: null,
+        },
+      };
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: JSON.stringify(mockExtraction) } }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }
+
+    if (url.includes("api.hubapi.com")) {
+      // Persistent, non-retryable destination failure: 400 on everything.
+      // (fetchWithRetry only retries 429/5xx, so no backoff delays here.)
+      return Promise.resolve(
+        new Response(JSON.stringify({ message: "Bad request" }), {
+          status: 400,
+        }),
+      );
+    }
+
+    throw new Error(
+      `[Strict Mock Violation] Unhandled network call to: ${url}`,
+    );
+  };
+
+  const wakeUp = async (): Promise<void> => {
+    const request = new Request("http://localhost/event-worker", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-internal-webhook-secret": "secure-internal-token",
+      },
+      body: JSON.stringify({
+        type: "WAKE_UP",
+        table: "inbox_events",
+        timestamp: new Date().toISOString(),
+      }),
+    });
+    const response = await WorkerRouter.fetch(request);
+    assertEquals(response.status, 200);
+    if (activeBackgroundTask) {
+      await activeBackgroundTask;
+    }
+  };
+
+  try {
+    const { data: seedData, error: seedError } = await testDbClient
+      .from("inbox_events")
+      .insert({
+        source_actor_id: "attempt_accounting_test",
+        source_channel_id: "99999",
+        source_message_id: "109",
+        source_actor_name: "test_client",
+        raw_payload: "This destination will keep rejecting the sync.",
+        sync_status: "pending",
+      })
+      .select("id")
+      .single();
+
+    if (seedError) throw seedError;
+    testRowId = seedData.id;
+
+    // --- Attempt 1: claim increments to 1, destination fails, row -> failed
+    await wakeUp();
+
+    const { data: afterFirst, error: firstError } = await testDbClient
+      .from("inbox_events")
+      .select("*")
+      .eq("id", testRowId)
+      .single();
+    if (firstError) throw firstError;
+
+    assertEquals(afterFirst?.sync_status, "failed");
+    assertEquals(
+      afterFirst?.retry_count,
+      1,
+      "First attempt must be counted by the claim, even though the failure path writes no increment.",
+    );
+    assertEquals(
+      afterFirst?.sync_error_log?.includes("Failed to create Contact"),
+      true,
+    );
+    assertEquals(openaiCalls, 1);
+
+    // --- Simulate the DLQ sweeper: requeue without touching retry_count
+    const { error: requeueError } = await testDbClient
+      .from("inbox_events")
+      .update({ sync_status: "pending" })
+      .eq("id", testRowId);
+    if (requeueError) throw requeueError;
+
+    // --- Attempt 2: claim increments to 2; cached extraction skips OpenAI
+    await wakeUp();
+
+    const { data: afterSecond, error: secondError } = await testDbClient
+      .from("inbox_events")
+      .select("*")
+      .eq("id", testRowId)
+      .single();
+    if (secondError) throw secondError;
+
+    assertEquals(afterSecond?.sync_status, "failed");
+    assertEquals(
+      afterSecond?.retry_count,
+      2,
+      "Each retry must consume attempt budget, or persistent failures loop forever.",
+    );
+    assertEquals(
+      openaiCalls,
+      1,
+      "Retry must reuse the cached v2.0 extraction instead of paying for a new one.",
+    );
+  } finally {
+    if (testRowId) {
+      await testDbClient.from("inbox_events").delete().eq("id", testRowId);
+    }
+    teardown();
+  }
+});
+
+Deno.test("Worker Router - Media Failure Marks Row Failed and Recovers on Retry", async (): Promise<void> => {
+  const { testDbClient, originalFetch, teardown } = setupWorkerEnvironment();
+  Deno.env.set("TELEGRAM_BOT_TOKEN", "mock-bot-token");
+
+  let testRowId: string | null = null;
+  let openaiCalls = 0;
+  let dealsCalls = 0;
+  let downloadShouldFail = true;
+
+  globalThis.fetch = (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const url = typeof input === "string"
+      ? input
+      : input instanceof URL
+      ? input.toString()
+      : input.url;
+
+    if (url.includes("127.0.0.1:54321") || url.includes("localhost:54321")) {
+      return originalFetch(input, init);
+    }
+
+    if (url.includes("api.openai.com")) {
+      openaiCalls++;
+      const mockExtraction = {
+        triage_category: "sales_lead",
+        urgency: "high",
+        lead_pain_point: "Media recovery test",
+        confidence_score: 0.95,
+        extracted_entities: {
+          estimated_budget: null,
+          estimated_timeline: null,
+          company_name: null,
+          technical_tags: [],
+          project_type: null,
+          is_recurring_revenue: null,
+        },
+      };
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: JSON.stringify(mockExtraction) } }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }
+
+    if (url.includes("api.hubapi.com")) {
+      if (url.endsWith("/contacts/search")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ results: [{ id: "mock_contact" }] }), {
+            status: 200,
+          }),
+        );
+      }
+      if (url.endsWith("/deals")) {
+        dealsCalls++;
+        return Promise.resolve(
+          new Response(JSON.stringify({ id: "mock_deal_media_retry" }), {
+            status: 200,
+          }),
+        );
+      }
+    }
+
+    if (url.includes("api.telegram.org")) {
+      if (url.includes("/getFile")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ok: true,
+              result: { file_path: "documents/retry.pdf" },
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.includes("/file/bot")) {
+        if (downloadShouldFail) {
+          // A 200 with no body: fetchMediaStream throws
+          // "Failed to open stream from Telegram".
+          return Promise.resolve(new Response(null, { status: 200 }));
+        }
+        return Promise.resolve(
+          new Response("mock file content", {
+            status: 200,
+            headers: { "Content-Type": "application/pdf" },
+          }),
+        );
+      }
+    }
+
+    throw new Error(
+      `[Strict Mock Violation] Unhandled network call to: ${url}`,
+    );
+  };
+
+  const wakeUp = async (): Promise<void> => {
+    const request = new Request("http://localhost/event-worker", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-internal-webhook-secret": "secure-internal-token",
+      },
+      body: JSON.stringify({
+        type: "WAKE_UP",
+        table: "inbox_events",
+        timestamp: new Date().toISOString(),
+      }),
+    });
+    const response = await WorkerRouter.fetch(request);
+    assertEquals(response.status, 200);
+    if (activeBackgroundTask) {
+      await activeBackgroundTask;
+    }
+  };
+
+  try {
+    const { data: seedData, error: seedError } = await testDbClient
+      .from("inbox_events")
+      .insert({
+        source_actor_id: "media_retry_test",
+        source_channel_id: "99999",
+        source_message_id: "110",
+        source_actor_name: "test_client",
+        raw_payload: "Message with an attachment that fails to transfer.",
+        source_media_ref: "mock_file_id_456",
+        sync_status: "pending",
+      })
+      .select("id")
+      .single();
+
+    if (seedError) throw seedError;
+    testRowId = seedData.id;
+
+    // --- Attempt 1: media download fails -> row must land in 'failed',
+    // not sit in 'processing', with the extraction cached and no CRM write.
+    await wakeUp();
+
+    const { data: afterFirst, error: firstError } = await testDbClient
+      .from("inbox_events")
+      .select("*")
+      .eq("id", testRowId)
+      .single();
+    if (firstError) throw firstError;
+
+    assertEquals(
+      afterFirst?.sync_status,
+      "failed",
+      "Media failure must mark the row failed, not strand it in 'processing'.",
+    );
+    assertEquals(
+      afterFirst?.sync_error_log?.includes("Media processing failed"),
+      true,
+    );
+    assertEquals(afterFirst?.retry_count, 1);
+    assertEquals(afterFirst?.attachment_url, null);
+    assertEquals(
+      (afterFirst?.extracted_entities as { schema_version?: string })
+        ?.schema_version,
+      "2.0",
+      "Extraction must be cached on media failure so the retry skips OpenAI.",
+    );
+    assertEquals(
+      dealsCalls,
+      0,
+      "No CRM record may be created for an attempt whose media transfer failed.",
+    );
+
+    // --- Simulate the DLQ sweeper, then let the download succeed.
+    downloadShouldFail = false;
+    const { error: requeueError } = await testDbClient
+      .from("inbox_events")
+      .update({ sync_status: "pending" })
+      .eq("id", testRowId);
+    if (requeueError) throw requeueError;
+
+    await wakeUp();
+
+    const { data: afterSecond, error: secondError } = await testDbClient
+      .from("inbox_events")
+      .select("*")
+      .eq("id", testRowId)
+      .single();
+    if (secondError) throw secondError;
+
+    assertEquals(afterSecond?.sync_status, "synced");
+    assertEquals(afterSecond?.destination_record_id, "mock_deal_media_retry");
+    assertNotEquals(afterSecond?.attachment_url, null);
+    assertEquals(afterSecond?.retry_count, 2);
+    assertEquals(
+      openaiCalls,
+      1,
+      "The retry must reuse the cached extraction from the failed attempt.",
+    );
+    assertEquals(dealsCalls, 1);
+  } finally {
+    if (testRowId) {
+      await testDbClient.storage.from("event_attachments").remove([
+        `${testRowId}/mock_file_id_456`,
+      ]);
+      await testDbClient.from("inbox_events").delete().eq("id", testRowId);
+    }
+    teardown();
+  }
+});

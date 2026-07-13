@@ -41,7 +41,6 @@ type AppConfig = {
 type EventMeta = {
   extractedEntities: Record<string, unknown> | null;
   attachmentUrl: string | null;
-  retryCount: number | null;
 };
 
 function getConfig(): AppConfig {
@@ -176,19 +175,36 @@ async function processAndEnrichEvent(
     let attachmentUrl: string | undefined = meta.attachmentUrl ?? undefined;
 
     if (intentAction === "synced" && event.source_media_ref && !attachmentUrl) {
-      const processedUrl = await processMedia(
-        supabaseAdmin,
-        source,
-        event.source_media_ref,
-        rowId,
-        config.environment,
-      );
-      if (processedUrl) {
-        attachmentUrl = processedUrl;
+      try {
+        const processedUrl = await processMedia(
+          supabaseAdmin,
+          source,
+          event.source_media_ref,
+          rowId,
+          config.environment,
+        );
+        if (processedUrl) {
+          attachmentUrl = processedUrl;
+        }
+      } catch (error: unknown) {
+        // A media failure must not strand the row in 'processing': mark it
+        // failed via the normal final update below, which also caches the
+        // extraction (schema_version 2.0) so the bounded retry redoes only
+        // the media transfer, not the paid LLM call.
+        finalSyncStatus = "failed";
+        syncError = error instanceof Error
+          ? `Media processing failed: ${error.message}`
+          : "Media processing failed: Unknown error";
+        logger({
+          level: "error",
+          service: "Worker_DLQ",
+          message: syncError,
+          context: { rowId, mediaRef: event.source_media_ref },
+        });
       }
     }
 
-    if (intentAction === "synced") {
+    if (intentAction === "synced" && finalSyncStatus !== "failed") {
       try {
         const syncResult = await destination.sync(
           event,
@@ -242,6 +258,10 @@ async function processAndEnrichEvent(
       service: "Event_Worker",
       message: `Critical Failure: ${errorInstance.message}`,
     });
+    // Propagate instead of swallowing: the per-event handler in the batch
+    // loop records the failure on the row. Swallowing here left rows stuck
+    // in 'processing' with only a log line to show for it.
+    throw errorInstance;
   }
 }
 
@@ -341,7 +361,6 @@ export default {
                     | Record<string, unknown>
                     | null,
                   attachmentUrl: dbEvent.attachment_url,
-                  retryCount: dbEvent.retry_count,
                 };
 
                 try {
@@ -374,12 +393,14 @@ export default {
                     message: `Row ${dbEvent.id} failed: ${syncError}`,
                   });
 
+                  // Attempt accounting happens in claim_pending_events (the
+                  // claim already incremented retry_count for this attempt);
+                  // incrementing here as well would double-count.
                   await supabaseAdmin
                     .from("inbox_events")
                     .update({
                       sync_status: "failed",
                       sync_error_log: syncError,
-                      retry_count: (dbEvent.retry_count || 0) + 1,
                     })
                     .eq("id", dbEvent.id);
                 }

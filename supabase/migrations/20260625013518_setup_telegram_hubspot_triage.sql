@@ -39,12 +39,18 @@ grant select, insert, update, delete on table public.inbox_events to service_rol
 
 create index idx_events_sync_status on public.inbox_events(sync_status) where sync_status in ('pending', 'processing', 'failed');
 
+-- Attempt accounting happens here, at the single choke point every retry must
+-- pass through. retry_count means "processing attempts started"; a row is
+-- claimed at most 5 times in total (the recovery cron only requeues rows with
+-- retry_count < 5) regardless of how the attempt later ends -- error path,
+-- timeout, or a hard isolate crash that never writes a status. The worker
+-- must never increment the counter itself (see .agents/AGENTS.md).
 create or replace function public.claim_pending_events(batch_size int default 5)
 returns setof public.inbox_events
 language sql
 as $$
   with claimed as (
-    select id 
+    select id
     from public.inbox_events
     where sync_status = 'pending'
     limit batch_size
@@ -52,10 +58,14 @@ as $$
   )
   update public.inbox_events
   set sync_status = 'processing',
+      retry_count = coalesce(retry_count, 0) + 1,
       updated_at = timezone('utc'::text, now())
   where id in (select id from claimed)
   returning *;
 $$;
+
+comment on column public.inbox_events.retry_count is
+  'Processing attempts started, incremented by claim_pending_events at claim time. The recovery cron only requeues rows with retry_count < 5, bounding a row at 5 total attempts.';
 
 create or replace function public.invoke_worker_webhook()
 returns void language plpgsql security definer
