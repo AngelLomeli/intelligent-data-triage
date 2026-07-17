@@ -313,6 +313,21 @@ Deno.test("Worker Router - Circuit Breaker Tripping", async (): Promise<void> =>
     assertEquals(finalRecord?.sync_status, "failed");
     assertEquals(finalRecord?.sync_error_log?.includes("timed out"), true);
     assertEquals(finalRecord?.retry_count, 1);
+
+    // Zombie-write guard: the hanging mock call resolves at 200ms, after the
+    // 50ms circuit breaker already marked the row failed. The abandoned
+    // continuation must NOT write to the row when it finally settles —
+    // before the AbortController fix it overwrote sync_error_log here.
+    await new Promise((r) => setTimeout(r, 300));
+    const { data: afterZombie, error: zombieFetchError } = await testDbClient
+      .from("inbox_events")
+      .select("sync_status, sync_error_log")
+      .eq("id", testRowId)
+      .single();
+
+    if (zombieFetchError) throw zombieFetchError;
+    assertEquals(afterZombie?.sync_status, "failed");
+    assertEquals(afterZombie?.sync_error_log?.includes("timed out"), true);
   } finally {
     if (testRowId) {
       await testDbClient.from("inbox_events").delete().eq("id", testRowId);
@@ -682,6 +697,16 @@ Deno.test("Worker Router - Routes Support Requests to Tickets API", async (): Pr
     }
 
     if (url.includes("api.hubapi.com")) {
+      // Destination dedupe search: no pre-existing ticket/deal.
+      if (url.endsWith("/tickets/search") || url.endsWith("/deals/search")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ results: [] }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+
       if (url.endsWith("/deals") && init?.method === "POST") {
         dealsApiCalled = true;
       }
@@ -987,6 +1012,11 @@ Deno.test("Worker Router - HubSpot 409 Conflict Resolution", async (): Promise<v
           }),
         );
       }
+      if (url.endsWith("/deals/search")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ results: [] }), { status: 200 }),
+        );
+      }
       if (url.endsWith("/deals") && init?.method === "POST") {
         return Promise.resolve(
           new Response(JSON.stringify({ id: "mock_deal_123" }), {
@@ -1107,6 +1137,11 @@ Deno.test("Worker Router - Processes Media Attachments", async (): Promise<void>
           new Response(JSON.stringify({ results: [{ id: "mock_contact" }] }), {
             status: 200,
           }),
+        );
+      }
+      if (url.endsWith("/deals/search")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ results: [] }), { status: 200 }),
         );
       }
       if (url.endsWith("/deals")) {
@@ -1254,6 +1289,11 @@ Deno.test("Worker Router - HubSpot 409 Company Conflict Fallback", async (): Pro
           new Response(JSON.stringify({ results: [{ id: "mock_contact" }] }), {
             status: 200,
           }),
+        );
+      }
+      if (url.endsWith("/deals/search")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ results: [] }), { status: 200 }),
         );
       }
       if (url.endsWith("/deals")) {
@@ -1663,6 +1703,11 @@ Deno.test("Worker Router - Media Failure Marks Row Failed and Recovers on Retry"
           }),
         );
       }
+      if (url.endsWith("/deals/search")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ results: [] }), { status: 200 }),
+        );
+      }
       if (url.endsWith("/deals")) {
         dealsCalls++;
         return Promise.resolve(
@@ -1809,6 +1854,148 @@ Deno.test("Worker Router - Media Failure Marks Row Failed and Recovers on Retry"
       await testDbClient.storage.from("event_attachments").remove([
         `${testRowId}/mock_file_id_456`,
       ]);
+      await testDbClient.from("inbox_events").delete().eq("id", testRowId);
+    }
+    teardown();
+  }
+});
+
+Deno.test("Worker Router - Destination Dedupe Reuses Existing Deal on Retry", async (): Promise<void> => {
+  const { testDbClient, originalFetch, teardown } = setupWorkerEnvironment();
+  let testRowId: string | null = null;
+  let dealCreateCalls = 0;
+
+  // Simulates the lost-response retry: a prior attempt created the Deal in
+  // HubSpot, but the worker timed out before persisting destination_record_id,
+  // so the row was requeued. The dedupe search must find the existing Deal and
+  // the worker must NOT create a second one.
+  globalThis.fetch = (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const url = typeof input === "string"
+      ? input
+      : input instanceof URL
+      ? input.toString()
+      : input.url;
+
+    if (url.includes("127.0.0.1:54321") || url.includes("localhost:54321")) {
+      return originalFetch(input, init);
+    }
+
+    if (url.includes("api.hubapi.com")) {
+      if (url.endsWith("/contacts/search")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ results: [{ id: "existing_contact_dd" }] }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.endsWith("/deals/search")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ results: [{ id: "existing_deal_dd_42" }] }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.endsWith("/deals") && init?.method === "POST") {
+        dealCreateCalls++;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ id: "duplicate_deal_should_not_exist" }),
+            {
+              status: 200,
+            },
+          ),
+        );
+      }
+    }
+
+    // No OpenAI handler: the seeded row carries a cached extraction, so any
+    // OpenAI call is itself a violation.
+    throw new Error(
+      `[Strict Mock Violation] Unhandled network call to: ${url}`,
+    );
+  };
+
+  const cachedExtraction = {
+    schema_version: "1.0",
+    triage_category: "sales_lead",
+    urgency: "high",
+    lead_pain_point: "Needs dedupe verification.",
+    confidence_score: 0.95,
+    extracted_entities: {
+      estimated_budget: 50000,
+      estimated_timeline: "ASAP",
+      company_name: null,
+      technical_tags: [],
+      project_type: "other",
+      is_recurring_revenue: null,
+    },
+  };
+
+  try {
+    const { data: seedData, error: seedError } = await testDbClient
+      .from("inbox_events")
+      .insert({
+        source_actor_id: "dedupe_test",
+        source_channel_id: "99999",
+        source_message_id: "301",
+        source_actor_name: "test_client",
+        raw_payload: "Retry of a lead whose deal already exists.",
+        sync_status: "pending",
+        retry_count: 1,
+        extracted_entities: cachedExtraction,
+      })
+      .select("id")
+      .single();
+
+    if (seedError) throw seedError;
+    testRowId = seedData.id;
+
+    const request = new Request("http://localhost/event-worker", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-internal-webhook-secret": "secure-internal-token",
+      },
+      body: JSON.stringify({
+        type: "WAKE_UP",
+        table: "inbox_events",
+        timestamp: new Date().toISOString(),
+      }),
+    });
+
+    const response = await WorkerRouter.fetch(request);
+    assertEquals(response.status, 200);
+
+    if (activeBackgroundTask) {
+      await activeBackgroundTask;
+    }
+
+    const { data: finalRecord, error: fetchError } = await testDbClient
+      .from("inbox_events")
+      .select("*")
+      .eq("id", testRowId)
+      .single();
+
+    if (fetchError) throw fetchError;
+
+    assertEquals(finalRecord?.sync_status, "synced");
+    assertEquals(
+      finalRecord?.destination_record_id,
+      "existing_deal_dd_42",
+      "The retry must resolve to the Deal created by the prior attempt.",
+    );
+    assertEquals(
+      dealCreateCalls,
+      0,
+      "No duplicate Deal may be created when one already exists for this source message.",
+    );
+  } finally {
+    if (testRowId) {
       await testDbClient.from("inbox_events").delete().eq("id", testRowId);
     }
     teardown();

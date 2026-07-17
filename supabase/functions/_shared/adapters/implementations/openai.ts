@@ -33,7 +33,7 @@ export class OpenAIAdapter implements CognitiveAdapter<LeadExtraction> {
     this.apiKey = apiKey;
   }
 
-  async extract(text: string): Promise<LeadExtraction> {
+  async extract(text: string, signal?: AbortSignal): Promise<LeadExtraction> {
     // Cap text to 10k chars to prevent token exhaustion.
     const message = text.slice(0, 10000);
 
@@ -159,7 +159,7 @@ CRITICAL INSTRUCTIONS:
             },
           },
         },
-      });
+      }, { signal });
 
       const rawContent = response.output_text;
 
@@ -177,6 +177,10 @@ CRITICAL INSTRUCTIONS:
 
       return extraction;
     } catch (err: unknown) {
+      // A cancelled attempt is not an extraction failure; propagate without
+      // logging so the caller's abort handling decides what happens.
+      if (signal?.aborted) throw err;
+
       if (err instanceof OpenAI.APIError) {
         if (
           err.code === "content_policy_violation" ||

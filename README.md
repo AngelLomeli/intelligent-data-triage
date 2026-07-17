@@ -111,7 +111,15 @@ failures:
   limits (HTTP 429).
 - **Strict Idempotency:** Composite unique constraints (`source_channel_id`,
   `source_message_id`) ensure duplicate webhook deliveries cannot create
-  duplicate records.
+  duplicate records. The same key enforces idempotency at the destination:
+  before creating a Deal/Ticket, the worker searches HubSpot for a record
+  already carrying this source message, so a retry whose prior attempt succeeded
+  server-side (but whose response was lost to a timeout) reuses the existing
+  record instead of duplicating it.
+- **Cancellation on Timeout:** When the worker's execution budget expires, an
+  `AbortController` cancels the attempt's in-flight OpenAI/HubSpot/Telegram
+  calls, and the abandoned continuation is barred from writing row state —
+  preventing stale writes from warm V8 isolates that outlive their timeout.
 - **Database-Native Recovery Loop:** The asynchronous worker normally updates
   each record to a terminal state. If the worker process is terminated
   unexpectedly (deployment, runtime crash, infrastructure interruption), rows

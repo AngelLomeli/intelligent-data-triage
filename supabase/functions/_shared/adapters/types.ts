@@ -29,25 +29,39 @@ export interface SourceAdapter {
 
   /**
    * Fetches media as a stream to be pushed to storage.
+   * The signal cancels the transfer when the worker's execution budget expires.
    */
-  fetchMediaStream(mediaRef: string): Promise<ReadableStream | null>;
+  fetchMediaStream(
+    mediaRef: string,
+    signal?: AbortSignal,
+  ): Promise<ReadableStream | null>;
 }
 
 export interface CognitiveAdapter<T = Record<string, unknown>> {
   /**
    * Extracts structured data from the raw payload.
+   * The signal cancels the request when the worker's execution budget expires.
    */
-  extract(text: string): Promise<T>;
+  extract(text: string, signal?: AbortSignal): Promise<T>;
 }
 
 export interface DestinationAdapter<T = Record<string, unknown>> {
   /**
    * Syncs the structured data and attachment to the target system.
    * Returns the ID of the created/updated destination record.
+   *
+   * Must be idempotent per NormalizedEvent: a retry of an event whose prior
+   * attempt already created the destination record (e.g. the create succeeded
+   * server-side but the response was lost to a timeout) must resolve to the
+   * existing record instead of creating a duplicate.
+   *
+   * The signal cancels in-flight requests when the worker's execution budget
+   * expires.
    */
   sync(
     event: NormalizedEvent,
     extraction: T,
     attachmentUrl?: string,
+    signal?: AbortSignal,
   ): Promise<string | null>;
 }

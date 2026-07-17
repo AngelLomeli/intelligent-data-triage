@@ -95,8 +95,9 @@ async function processMedia(
   mediaRef: string,
   rowId: string,
   environment: string,
+  signal?: AbortSignal,
 ): Promise<string | null> {
-  const stream = await source.fetchMediaStream(mediaRef);
+  const stream = await source.fetchMediaStream(mediaRef, signal);
   if (!stream) return null;
 
   const storagePath = `${rowId}/${mediaRef}`;
@@ -138,6 +139,7 @@ async function processAndEnrichEvent(
   source: SourceAdapter,
   cognitive: CognitiveAdapter<LeadExtraction>,
   destination: DestinationAdapter<LeadExtraction>,
+  signal: AbortSignal,
 ): Promise<void> {
   try {
     logger({
@@ -159,8 +161,13 @@ async function processAndEnrichEvent(
       extraction = cached as unknown as LeadExtraction;
     } else {
       try {
-        extraction = await cognitive.extract(event.raw_payload);
+        extraction = await cognitive.extract(event.raw_payload, signal);
       } catch (error: unknown) {
+        // A timed-out attempt must not write: the batch handler already
+        // marked this row failed, and a late write from this abandoned
+        // continuation would clobber that state (or a later attempt's).
+        if (signal.aborted) throw error;
+
         const syncError = error instanceof Error
           ? error.message
           : "Unknown Cognitive Error";
@@ -198,11 +205,13 @@ async function processAndEnrichEvent(
           event.source_media_ref,
           rowId,
           config.environment,
+          signal,
         );
         if (processedUrl) {
           attachmentUrl = processedUrl;
         }
       } catch (error: unknown) {
+        if (signal.aborted) throw error;
         // A media failure must not strand the row in 'processing': mark it
         // failed via the normal final update below, which also caches the
         // extraction (EXTRACTION_SCHEMA_VERSION) so the bounded retry redoes
@@ -226,10 +235,12 @@ async function processAndEnrichEvent(
           event,
           extraction,
           attachmentUrl,
+          signal,
         );
         destinationRecordId = syncResult;
         finalSyncStatus = "synced";
       } catch (error: unknown) {
+        if (signal.aborted) throw error;
         finalSyncStatus = "failed";
         syncError = error instanceof Error
           ? error.message
@@ -241,6 +252,11 @@ async function processAndEnrichEvent(
         });
       }
     }
+
+    // Final write gate: if the execution budget expired while this
+    // continuation was still running, the batch handler owns the row's state
+    // now — writing here would overwrite it after the fact.
+    if (signal.aborted) return;
 
     const { error: updateError } = await supabaseAdmin
       .from("inbox_events")
@@ -266,6 +282,10 @@ async function processAndEnrichEvent(
       message: `Completed row ${rowId} with status ${finalSyncStatus}.`,
     });
   } catch (err: unknown) {
+    // Cancelled attempts propagate silently; the batch handler already
+    // logged the timeout and recorded the failure on the row.
+    if (signal.aborted) throw err;
+
     const errorInstance = err instanceof Error
       ? err
       : new Error("Unknown background worker error");
@@ -379,6 +399,13 @@ export default {
                   attachmentUrl: dbEvent.attachment_url,
                 };
 
+                // The controller lets the timeout actually cancel in-flight
+                // network calls instead of merely abandoning them: a warm
+                // isolate keeps abandoned promises alive, and they would
+                // otherwise complete side effects (HubSpot creates, row
+                // updates) for a row already marked failed.
+                const abortController = new AbortController();
+
                 try {
                   await withTimeout(
                     processAndEnrichEvent(
@@ -390,8 +417,10 @@ export default {
                       sourceAdapter,
                       cognitiveAdapter,
                       destinationAdapter,
+                      abortController.signal,
                     ),
                     config.workerTimeoutMs,
+                    abortController,
                   );
                 } catch (err: unknown) {
                   const isTimeout = err instanceof Error &&

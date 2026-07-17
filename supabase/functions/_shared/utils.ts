@@ -38,11 +38,18 @@ export function logger(payload: LogPayload) {
 export async function withTimeout<T>(
   promise: PromiseLike<T>,
   timeoutMs: number,
+  controller?: AbortController,
 ): Promise<T> {
   let timerId: number | NodeJS.Timeout | undefined;
 
   const timeoutPromise = new Promise<never>((_, reject) => {
-    timerId = setTimeout(() => reject(new Error(DB_TIMEOUT_ERROR)), timeoutMs);
+    timerId = setTimeout(() => {
+      // Abort the losing branch's in-flight I/O. Without this, the abandoned
+      // promise keeps running in the warm isolate and can write row state
+      // long after the batch handler already marked the row failed.
+      controller?.abort();
+      reject(new Error(DB_TIMEOUT_ERROR));
+    }, timeoutMs);
   });
 
   try {
@@ -66,7 +73,10 @@ export async function fetchWithRetry(
     let response: Response;
     try {
       response = await fetch(url, options);
-    } catch (_error) {
+    } catch (error) {
+      // An abort is a deliberate cancellation, not a transient failure:
+      // surface it instead of converting it into a retryable 503.
+      if (options?.signal?.aborted) throw error;
       // Treat network layer exceptions (e.g. DNS failure) as transient 503 errors to trigger backoff
       response = { status: 503 } as Response;
     }

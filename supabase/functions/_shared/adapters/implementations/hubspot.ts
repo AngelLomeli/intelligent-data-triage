@@ -143,9 +143,72 @@ export class HubSpotAdapter implements DestinationAdapter<LeadExtraction> {
     };
   }
 
+  /**
+   * Deals and Tickets have no unique-value property enforcing idempotency the
+   * way `telegram_user_id` does for Contacts, so retry safety is enforced by
+   * searching for a record already carrying this event's
+   * (telegram_chat_id, telegram_message_id) pair before creating one. This
+   * covers the lost-response case: a prior attempt whose create succeeded
+   * server-side but whose response was lost to a client-side timeout leaves
+   * no `destination_record_id` on the inbox row. HubSpot's search index lags
+   * writes by seconds; recovery retries arrive minutes later via the cron
+   * sweep, so the lag window is not a practical gap.
+   */
+  private async findExistingBySourceMessage(
+    objectPath: "deals" | "tickets",
+    event: NormalizedEvent,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    const searchPayload = {
+      filterGroups: [{
+        filters: [
+          {
+            propertyName: "telegram_chat_id",
+            operator: "EQ",
+            value: event.source_channel_id,
+          },
+          {
+            propertyName: "telegram_message_id",
+            operator: "EQ",
+            value: event.source_message_id,
+          },
+        ],
+      }],
+    };
+
+    try {
+      const response = await fetchWithRetry(
+        `${this.baseUrl}/${objectPath}/search`,
+        {
+          method: "POST",
+          headers: this.headers,
+          body: JSON.stringify(searchPayload),
+          signal,
+        },
+      );
+
+      if (response.ok) {
+        const data = await parseJsonResponse<HubSpotSearchResponse>(response);
+        if (data.results && data.results.length > 0) {
+          return data.results[0].id;
+        }
+      }
+    } catch (err: unknown) {
+      if (signal?.aborted) throw err;
+      logger({
+        level: "warn",
+        service: "HubSpotAdapter",
+        message: `${objectPath} duplicate search failed; proceeding to create.`,
+      });
+    }
+
+    return null;
+  }
+
   private async ensureContact(
     event: NormalizedEvent,
     extraction: LeadExtraction,
+    signal?: AbortSignal,
   ): Promise<string> {
     const searchPayload = {
       filterGroups: [{
@@ -166,6 +229,7 @@ export class HubSpotAdapter implements DestinationAdapter<LeadExtraction> {
           method: "POST",
           headers: this.headers,
           body: JSON.stringify(searchPayload),
+          signal,
         },
       );
 
@@ -177,7 +241,8 @@ export class HubSpotAdapter implements DestinationAdapter<LeadExtraction> {
           contactId = searchData.results[0].id;
         }
       }
-    } catch (_err) {
+    } catch (err) {
+      if (signal?.aborted) throw err;
       logger({
         level: "warn",
         service: "HubSpotAdapter",
@@ -206,12 +271,14 @@ export class HubSpotAdapter implements DestinationAdapter<LeadExtraction> {
             method: "POST",
             headers: this.headers,
             body: JSON.stringify({ properties: contactProperties }),
+            signal,
           }),
         () =>
           fetchWithRetry(`${this.baseUrl}/contacts/search`, {
             method: "POST",
             headers: this.headers,
             body: JSON.stringify(searchPayload),
+            signal,
           }),
         "Contact",
       );
@@ -231,6 +298,7 @@ export class HubSpotAdapter implements DestinationAdapter<LeadExtraction> {
 
   private async ensureCompany(
     extraction: LeadExtraction,
+    signal?: AbortSignal,
   ): Promise<string | null> {
     const extractedCompany = extraction.extracted_entities.company_name;
     if (!extractedCompany) return null;
@@ -251,6 +319,7 @@ export class HubSpotAdapter implements DestinationAdapter<LeadExtraction> {
         method: "POST",
         headers: this.headers,
         body: JSON.stringify(searchPayload),
+        signal,
       },
     );
 
@@ -269,12 +338,14 @@ export class HubSpotAdapter implements DestinationAdapter<LeadExtraction> {
           method: "POST",
           headers: this.headers,
           body: JSON.stringify({ properties: { name: extractedCompany } }),
+          signal,
         }),
       () =>
         fetchWithRetry(`${this.baseUrl}/companies/search`, {
           method: "POST",
           headers: this.headers,
           body: JSON.stringify(searchPayload),
+          signal,
         }),
       "Company",
     );
@@ -292,6 +363,7 @@ export class HubSpotAdapter implements DestinationAdapter<LeadExtraction> {
     event: NormalizedEvent,
     extraction: LeadExtraction,
     attachmentUrl?: string,
+    signal?: AbortSignal,
   ): Promise<string | null> {
     try {
       logger({
@@ -301,8 +373,8 @@ export class HubSpotAdapter implements DestinationAdapter<LeadExtraction> {
         context: { actor: event.source_actor_id },
       });
 
-      const contactId = await this.ensureContact(event, extraction);
-      const companyId = await this.ensureCompany(extraction);
+      const contactId = await this.ensureContact(event, extraction, signal);
+      const companyId = await this.ensureCompany(extraction, signal);
 
       if (extraction.triage_category === "support_request") {
         return await this.createTicket(
@@ -311,6 +383,7 @@ export class HubSpotAdapter implements DestinationAdapter<LeadExtraction> {
           contactId,
           companyId,
           attachmentUrl,
+          signal,
         );
       } else if (extraction.triage_category === "sales_lead") {
         return await this.createDeal(
@@ -319,11 +392,13 @@ export class HubSpotAdapter implements DestinationAdapter<LeadExtraction> {
           contactId,
           companyId,
           attachmentUrl,
+          signal,
         );
       }
 
       return null;
     } catch (err: unknown) {
+      if (signal?.aborted) throw err;
       const errorInstance = err instanceof Error
         ? err
         : new Error("Unknown HubSpot sync error");
@@ -343,7 +418,23 @@ export class HubSpotAdapter implements DestinationAdapter<LeadExtraction> {
     contactId: string,
     companyId: string | null,
     attachmentUrl?: string,
+    signal?: AbortSignal,
   ): Promise<string> {
+    const existingDealId = await this.findExistingBySourceMessage(
+      "deals",
+      event,
+      signal,
+    );
+    if (existingDealId) {
+      logger({
+        level: "info",
+        service: "HubSpotAdapter",
+        message: "Reusing existing Deal for source message.",
+        context: { dealId: existingDealId },
+      });
+      return existingDealId;
+    }
+
     const tags = extraction.extracted_entities.technical_tags.length > 0
       ? extraction.extracted_entities.technical_tags.join(", ")
       : "None specified";
@@ -409,6 +500,7 @@ Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
       method: "POST",
       headers: this.headers,
       body: JSON.stringify(payload),
+      signal,
     });
 
     if (!response.ok) throw new Error("Failed to create Deal in HubSpot");
@@ -422,7 +514,23 @@ Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
     contactId: string,
     companyId: string | null,
     attachmentUrl?: string,
+    signal?: AbortSignal,
   ): Promise<string> {
+    const existingTicketId = await this.findExistingBySourceMessage(
+      "tickets",
+      event,
+      signal,
+    );
+    if (existingTicketId) {
+      logger({
+        level: "info",
+        service: "HubSpotAdapter",
+        message: "Reusing existing Ticket for source message.",
+        context: { ticketId: existingTicketId },
+      });
+      return existingTicketId;
+    }
+
     let enrichedDescription = `
 *Source Context:*
 User: @${event.source_actor_name} (ID: ${event.source_actor_id})
@@ -479,6 +587,7 @@ Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
       method: "POST",
       headers: this.headers,
       body: JSON.stringify(payload),
+      signal,
     });
 
     if (!response.ok) throw new Error("Failed to create Ticket in HubSpot");

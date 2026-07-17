@@ -154,7 +154,10 @@ export class TelegramAdapter implements SourceAdapter {
     };
   }
 
-  async fetchMediaStream(mediaRef: string): Promise<ReadableStream | null> {
+  async fetchMediaStream(
+    mediaRef: string,
+    signal?: AbortSignal,
+  ): Promise<ReadableStream | null> {
     if (!this.botToken) {
       logger({
         level: "warn",
@@ -167,6 +170,7 @@ export class TelegramAdapter implements SourceAdapter {
 
     const getFileRes = await fetch(
       `https://api.telegram.org/bot${this.botToken}/getFile?file_id=${mediaRef}`,
+      { signal },
     );
     const getFileData = await getFileRes.json();
 
@@ -174,6 +178,7 @@ export class TelegramAdapter implements SourceAdapter {
       const filePath = getFileData.result.file_path;
       const downloadRes = await fetch(
         `https://api.telegram.org/file/bot${this.botToken}/${filePath}`,
+        { signal },
       );
 
       if (!downloadRes.body) {
