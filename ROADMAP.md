@@ -18,8 +18,8 @@ exactly the feature list of [pgmq](https://supabase.com/docs/guides/queues/pgmq)
 A planned release migrates dispatch internals to pgmq while keeping
 `inbox_events` as the system of record — the idempotency constraint, audit
 trail, and extraction cache stay exactly where they are, because pgmq is a
-queue, not a ledger. The current implementation is preserved under the `v0.1`
-tag as the from-primitives reference.
+queue, not a ledger. The current implementation is preserved under the
+`phase1_alpha` tag as the from-primitives reference.
 
 ## Pluggable intelligence layer
 
@@ -30,13 +30,10 @@ vendor-locked.
 
 ## Hardening backlog
 
-Known rough edges, tracked honestly rather than hidden:
-
-- Constant-time comparison for webhook secrets.
-- `is_recurring_revenue` is sent to HubSpot as a boolean where the provisioned
-  property is a string enum; coerce explicitly.
-- `general_inquiry` events are marked `synced` although no destination record is
-  created; a distinct terminal state would be more truthful.
-- `fetchWithRetry` fabricates a partial `Response` object on network-layer
-  errors; replace with a proper synthetic response.
-- Remove the unused `@supabase/server` import mapping.
+The original backlog is fully resolved: constant-time webhook-secret comparison
+(`timingSafeEqual`), `is_recurring_revenue` coerced to HubSpot's `"true"`/
+`"false"` enum strings, `general_inquiry` events now land in a dedicated
+`no_action` terminal state instead of a hollow `synced`, `fetchWithRetry`
+synthesizes a real `Response` on network-layer errors, and the unused
+`@supabase/server` import mapping was removed. New rough edges should be tracked
+here as they are found.

@@ -11,6 +11,26 @@ export function getSupabaseAdmin(
 export const DB_TIMEOUT_ERROR = "DB_TIMEOUT";
 export const PG_UNIQUE_VIOLATION = "23505";
 
+/**
+ * Constant-time string comparison for webhook secrets. A plain `===` returns
+ * at the first differing character, letting an attacker probe a secret
+ * byte-by-byte via response timing. Only the length check short-circuits;
+ * length is not considered sensitive here.
+ */
+export function timingSafeEqual(a: string, b: string): boolean {
+  const encoder = new TextEncoder();
+  const aBytes = encoder.encode(a);
+  const bBytes = encoder.encode(b);
+
+  if (aBytes.length !== bBytes.length) return false;
+
+  let diff = 0;
+  for (let i = 0; i < aBytes.length; i++) {
+    diff |= aBytes[i] ^ bBytes[i];
+  }
+  return diff === 0;
+}
+
 export type LogLevel = "info" | "warn" | "error";
 
 export type LogPayload = {
@@ -69,7 +89,7 @@ export async function fetchWithRetry(
 ): Promise<Response> {
   let attempt = 0;
 
-  while (attempt <= maxRetries) {
+  while (true) {
     let response: Response;
     try {
       response = await fetch(url, options);
@@ -77,37 +97,39 @@ export async function fetchWithRetry(
       // An abort is a deliberate cancellation, not a transient failure:
       // surface it instead of converting it into a retryable 503.
       if (options?.signal?.aborted) throw error;
-      // Treat network layer exceptions (e.g. DNS failure) as transient 503 errors to trigger backoff
-      response = { status: 503 } as Response;
+      // Treat network layer exceptions (e.g. DNS failure) as transient 503s
+      // to trigger backoff. A real Response object so callers can safely use
+      // .ok, .headers, .text(), etc. on the exhausted-retries return value.
+      response = new Response(null, {
+        status: 503,
+        statusText: "Network Error (synthesized by fetchWithRetry)",
+      });
     }
 
     // Retry on 429 Too Many Requests or 5xx Server Errors
-    if (response.status === 429 || response.status >= 500) {
-      if (attempt === maxRetries) {
-        return response;
-      }
-
-      attempt++;
-      // Exponential backoff: 1000ms, 2000ms, 4000ms
-      const baseDelay = 1000 * Math.pow(2, attempt - 1);
-      // Jitter: 0 to 1000ms
-      const jitter = Math.random() * 1000;
-      const delay = baseDelay + jitter;
-
-      logger({
-        level: "warn",
-        service: "Shared_Utils",
-        message: `HTTP ${response.status} from ${
-          url.split("?")[0]
-        }. Retrying in ${
-          Math.round(delay)
-        }ms... (Attempt ${attempt}/${maxRetries})`,
-      });
-      await new Promise((resolve) => setTimeout(resolve, delay));
-    } else {
+    if (response.status !== 429 && response.status < 500) {
       return response;
     }
-  }
+    if (attempt === maxRetries) {
+      return response;
+    }
 
-  throw new Error("fetchWithRetry exceeded max retries");
+    attempt++;
+    // Exponential backoff: 1000ms, 2000ms, 4000ms
+    const baseDelay = 1000 * Math.pow(2, attempt - 1);
+    // Jitter: 0 to 1000ms
+    const jitter = Math.random() * 1000;
+    const delay = baseDelay + jitter;
+
+    logger({
+      level: "warn",
+      service: "Shared_Utils",
+      message: `HTTP ${response.status} from ${
+        url.split("?")[0]
+      }. Retrying in ${
+        Math.round(delay)
+      }ms... (Attempt ${attempt}/${maxRetries})`,
+    });
+    await new Promise((resolve) => setTimeout(resolve, delay));
+  }
 }

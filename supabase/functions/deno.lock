@@ -4,7 +4,6 @@
     "jsr:@std/assert@1": "1.0.19",
     "jsr:@std/internal@^1.0.12": "1.0.14",
     "jsr:@supabase/functions-js@2": "2.108.2",
-    "npm:@supabase/server@1": "1.1.0_@supabase+supabase-js@2.108.2",
     "npm:@supabase/supabase-js@2": "2.108.2",
     "npm:json-bigint@1.0.0": "1.0.0",
     "npm:openai@5": "5.23.2",
@@ -54,13 +53,6 @@
       "dependencies": [
         "@supabase/phoenix",
         "tslib"
-      ]
-    },
-    "@supabase/server@1.1.0_@supabase+supabase-js@2.108.2": {
-      "integrity": "sha512-vw71/xLMUMcAu5EELSy74MeSxQT3iTHk+uWA7PyEELtgFVKn1uJpeK4KUBrkLDqt0YTgbgvqSD4jxhKG4UrhAQ==",
-      "dependencies": [
-        "@supabase/supabase-js",
-        "jose"
       ]
     },
     "@supabase/storage-js@2.108.2": {
@@ -231,9 +223,6 @@
     "iceberg-js@0.8.1": {
       "integrity": "sha512-1dhVQZXhcHje7798IVM+xoo/1ZdVfzOMIc8/rgVSijRK38EDqOJoGula9N/8ZI5RD8QTxNQtK/Gozpr+qUqRRA=="
     },
-    "jose@6.2.3": {
-      "integrity": "sha512-YYVDInQKFJfR/xa3ojUTl8c2KoTwiL1R5Wg9YCydwH0x0B9grbzlg5HC7mMjCtUJjbQ/YnGEZIhI5tCgfTb4Hw=="
-    },
     "json-bigint@1.0.0": {
       "integrity": "sha512-SiPv/8VpZuWbvLSMtTDU8hEfrZWg/mH/nV/b4o0CYbSxu1UIQPLdwKOCIyLQX+VIPO5vrLX3i8qtqFyhdPSUSQ==",
       "dependencies": [
@@ -309,7 +298,6 @@
     "dependencies": [
       "jsr:@std/assert@1",
       "jsr:@supabase/functions-js@2",
-      "npm:@supabase/server@1",
       "npm:@supabase/supabase-js@2",
       "npm:json-bigint@1.0.0",
       "npm:openai@5"

@@ -12,6 +12,10 @@ if (!HUBSPOT_ACCESS_TOKEN) {
   Deno.exit(1);
 }
 
+// Deliberately the legacy v3 path, unlike the runtime adapter's date-versioned
+// base (crm/objects/2026-03): HubSpot's 2026-03 Properties endpoint 404s (a
+// known issue on their community forum), while v3 remains supported until its
+// announced end-of-life. Revisit when migrating API versions.
 const BASE_URL = "https://api.hubapi.com/crm/v3/properties";
 
 type HubSpotProperty = {

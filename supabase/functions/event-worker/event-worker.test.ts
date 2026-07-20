@@ -2001,3 +2001,111 @@ Deno.test("Worker Router - Destination Dedupe Reuses Existing Deal on Retry", as
     teardown();
   }
 });
+
+Deno.test("Worker Router - General Inquiry Lands in no_action", async (): Promise<void> => {
+  const { testDbClient, originalFetch, teardown } = setupWorkerEnvironment();
+  let testRowId: string | null = null;
+
+  globalThis.fetch = (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const url = typeof input === "string"
+      ? input
+      : input instanceof URL
+      ? input.toString()
+      : input.url;
+
+    if (url.includes("127.0.0.1:54321") || url.includes("localhost:54321")) {
+      return originalFetch(input, init);
+    }
+
+    if (url.includes("api.openai.com")) {
+      const mockExtraction = {
+        triage_category: "general_inquiry",
+        urgency: "low",
+        lead_pain_point: "Asking about office hours.",
+        confidence_score: 0.9,
+        extracted_entities: {
+          estimated_budget: null,
+          estimated_timeline: null,
+          company_name: null,
+          technical_tags: [],
+          project_type: null,
+          is_recurring_revenue: null,
+        },
+      };
+      return Promise.resolve(
+        new Response(openAiResponsesPayload(mockExtraction), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    }
+
+    // No HubSpot handler: a general inquiry must never reach the CRM, so any
+    // hubapi call is itself a violation.
+    throw new Error(
+      `[Strict Mock Violation] Unhandled network call to: ${url}`,
+    );
+  };
+
+  try {
+    const { data: seedData, error: seedError } = await testDbClient
+      .from("inbox_events")
+      .insert({
+        source_actor_id: "inquiry_test",
+        source_channel_id: "99999",
+        source_message_id: "401",
+        source_actor_name: "test_client",
+        raw_payload: "Hey, what are your office hours?",
+        sync_status: "pending",
+      })
+      .select("id")
+      .single();
+
+    if (seedError) throw seedError;
+    testRowId = seedData.id;
+
+    const request = new Request("http://localhost/event-worker", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-internal-webhook-secret": "secure-internal-token",
+      },
+      body: JSON.stringify({
+        type: "WAKE_UP",
+        table: "inbox_events",
+        timestamp: new Date().toISOString(),
+      }),
+    });
+
+    const response = await WorkerRouter.fetch(request);
+    assertEquals(response.status, 200);
+
+    if (activeBackgroundTask) {
+      await activeBackgroundTask;
+    }
+
+    const { data: finalRecord, error: fetchError } = await testDbClient
+      .from("inbox_events")
+      .select("*")
+      .eq("id", testRowId)
+      .single();
+
+    if (fetchError) throw fetchError;
+
+    assertEquals(
+      finalRecord?.sync_status,
+      "no_action",
+      "A processed general inquiry must land in 'no_action', not claim 'synced'.",
+    );
+    assertEquals(finalRecord?.destination_record_id, null);
+    assertEquals(finalRecord?.intent, "general_inquiry");
+  } finally {
+    if (testRowId) {
+      await testDbClient.from("inbox_events").delete().eq("id", testRowId);
+    }
+    teardown();
+  }
+});

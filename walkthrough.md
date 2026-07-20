@@ -75,7 +75,7 @@ deno task test:integration
   payloads, coerces 64-bit user/chat identifiers cleanly, ignores edited
   messages gracefully, and correctly acknowledges unique constraint violations
   (idempotency).
-- **Worker Integration Tests (16):** Locks pending events, hits OpenAI
+- **Worker Integration Tests (17):** Locks pending events, hits OpenAI
   structured extraction, performs Contact/Company checks in HubSpot, creates
   deals, handles cache bypasses, safely enforces execution timeouts (and
   verifies a timed-out attempt's abandoned work cannot write row state after the
@@ -85,8 +85,9 @@ deno task test:integration
   ceiling, counts every processing attempt at claim time (bounding persistent
   failures at 5 attempts while reusing cached extractions), marks media-transfer
   failures as `failed` and recovers them on the next bounded attempt,
-  immediately discards low-confidence LLM extractions, and reuses an existing
+  immediately discards low-confidence LLM extractions, reuses an existing
   HubSpot Deal on retry instead of creating a duplicate (destination dedupe by
-  source message).
+  source message), and lands processed general inquiries in the `no_action`
+  terminal state without touching the CRM.
 
-All 22 tests pass. Phase 1 is officially wrapped!
+All 23 tests pass. Phase 1 is officially wrapped!

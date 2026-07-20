@@ -40,7 +40,10 @@ logger({
   accounting misses paths (a crashed isolate writes nothing at all), and any
   missed path lets the DLQ sweeper requeue the row forever.
 - Avoid deleting rows. Always utilize terminal states (`synced`, `failed`,
-  `ignored`) for accurate observability and dead-letter queue sweeps.
+  `ignored`, `no_action`) for accurate observability and dead-letter queue
+  sweeps. `synced` means a destination record exists; `no_action` means the
+  event was processed successfully but intentionally produced no destination
+  record.
 - **Dead-Letter Queue (DLQ) Amplification:** Never use `FOR EACH ROW` triggers
   to invoke `pg_net` webhook pings on status updates (e.g., `failed` ->
   `pending`). This creates a rate-limit amplification loop (DDoS effect) during

@@ -29,11 +29,12 @@ and crash recovery.
 
 Rather than introducing a dedicated message broker, IDTP stores every inbound
 webhook as a durable inbox record in PostgreSQL. Each record progresses through
-a state machine (pending → processing → synced, failed, or ignored). Records
-remain durable in the inbox throughout their lifecycle. Failed and stale
-`processing` records are periodically reclaimed by the recovery loop, providing
-broker-like retry semantics while keeping the architecture entirely
-database-native.
+a state machine (pending → processing → synced, failed, ignored, or no_action —
+the last for events processed successfully that intentionally produce no
+destination record, such as general inquiries). Records remain durable in the
+inbox throughout their lifecycle. Failed and stale `processing` records are
+periodically reclaimed by the recovery loop, providing broker-like retry
+semantics while keeping the architecture entirely database-native.
 
 ```text
   Telegram

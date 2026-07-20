@@ -29,7 +29,9 @@ type DealProperties = {
   telegram_message_id?: string;
   tech_stack?: string;
   estimated_timeline?: string;
-  is_recurring_revenue?: boolean | null;
+  // Provisioned in HubSpot as an enumeration (booleancheckbox) whose option
+  // values are the strings "true"/"false" — a raw boolean is rejected.
+  is_recurring_revenue?: "true" | "false";
   urgency?: string;
 };
 
@@ -313,23 +315,34 @@ export class HubSpotAdapter implements DestinationAdapter<LeadExtraction> {
       }],
     };
 
-    const searchResponse = await fetchWithRetry(
-      `${this.baseUrl}/companies/search`,
-      {
-        method: "POST",
-        headers: this.headers,
-        body: JSON.stringify(searchPayload),
-        signal,
-      },
-    );
-
-    if (searchResponse.ok) {
-      const searchData = await parseJsonResponse<HubSpotSearchResponse>(
-        searchResponse,
+    // Mirror ensureContact: a failed/malformed search degrades to create
+    // (the 409 conflict fallback still dedupes) instead of failing the sync.
+    try {
+      const searchResponse = await fetchWithRetry(
+        `${this.baseUrl}/companies/search`,
+        {
+          method: "POST",
+          headers: this.headers,
+          body: JSON.stringify(searchPayload),
+          signal,
+        },
       );
-      if (searchData.results && searchData.results.length > 0) {
-        return searchData.results[0].id;
+
+      if (searchResponse.ok) {
+        const searchData = await parseJsonResponse<HubSpotSearchResponse>(
+          searchResponse,
+        );
+        if (searchData.results && searchData.results.length > 0) {
+          return searchData.results[0].id;
+        }
       }
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      logger({
+        level: "warn",
+        service: "HubSpotAdapter",
+        message: "Company search failed, falling back to create.",
+      });
     }
 
     const result = await executeWithConflictResolution(
@@ -490,7 +503,12 @@ Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
         estimated_timeline: extraction.extracted_entities.estimated_timeline ??
           undefined,
         is_recurring_revenue:
-          extraction.extracted_entities.is_recurring_revenue,
+          typeof extraction.extracted_entities.is_recurring_revenue ===
+              "boolean"
+            ? (extraction.extracted_entities.is_recurring_revenue
+              ? "true"
+              : "false")
+            : undefined,
         urgency: extraction.urgency,
       },
       associations,

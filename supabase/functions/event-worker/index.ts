@@ -5,6 +5,7 @@ import {
   DB_TIMEOUT_ERROR,
   getSupabaseAdmin,
   logger,
+  timingSafeEqual,
   withTimeout,
 } from "../_shared/utils.ts";
 import { CONFIG } from "../_shared/config.ts";
@@ -75,7 +76,14 @@ function getConfig(): AppConfig {
   };
 }
 
-export type EventSyncState = "synced" | "ignored";
+/**
+ * Terminal outcomes the worker can assign from an extraction alone:
+ * - "ignored": discarded (spam or low-confidence extraction).
+ * - "no_action": processed successfully, but the category intentionally
+ *   produces no destination record (general inquiries).
+ * - "synced": a destination record will be created (deal/ticket).
+ */
+export type EventSyncState = "synced" | "ignored" | "no_action";
 
 export function evaluateEventSyncState(
   extraction: LeadExtraction,
@@ -85,6 +93,9 @@ export function evaluateEventSyncState(
     extraction.confidence_score < 0.5
   ) {
     return "ignored";
+  }
+  if (extraction.triage_category === "general_inquiry") {
+    return "no_action";
   }
   return "synced";
 }
@@ -312,7 +323,10 @@ export default {
     }
 
     const internalSecret = req.headers.get("x-internal-webhook-secret");
-    if (!internalSecret || internalSecret !== config.internalWebhookSecret) {
+    if (
+      !internalSecret ||
+      !timingSafeEqual(internalSecret, config.internalWebhookSecret)
+    ) {
       return new Response(JSON.stringify({ error: "Access Denied" }), {
         status: 401,
       });

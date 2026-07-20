@@ -1,6 +1,6 @@
 import type { NormalizedEvent, SourceAdapter } from "../types.ts";
 import JSONBig from "json-bigint";
-import { logger } from "$shared/utils.ts";
+import { logger, timingSafeEqual } from "$shared/utils.ts";
 
 const JSONBigSafe = JSONBig({ storeAsString: true });
 
@@ -51,7 +51,7 @@ export class TelegramAdapter implements SourceAdapter {
     const telegramToken = req.headers.get("x-telegram-bot-api-secret-token");
 
     // In production, we require the secret token.
-    if (telegramToken && telegramToken === this.webhookSecret) {
+    if (telegramToken && timingSafeEqual(telegramToken, this.webhookSecret)) {
       return true;
     }
 
@@ -60,7 +60,7 @@ export class TelegramAdapter implements SourceAdapter {
     if (env !== "production" && !telegramToken) {
       const bearer = req.headers.get("authorization")?.replace("Bearer ", "") ??
         null;
-      if (bearer === this.webhookSecret) return true;
+      if (bearer && timingSafeEqual(bearer, this.webhookSecret)) return true;
     }
 
     logger({
