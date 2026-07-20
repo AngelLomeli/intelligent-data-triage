@@ -37,3 +37,20 @@ The original backlog is fully resolved: constant-time webhook-secret comparison
 synthesizes a real `Response` on network-layer errors, and the unused
 `@supabase/server` import mapping was removed. New rough edges should be tracked
 here as they are found.
+
+### Resolved: `withTimeout` double-executed PostgREST builders
+
+`withTimeout` (`supabase/functions/_shared/utils.ts`) used to subscribe to its
+input twice: once in the late-rejection swallow and once inside the
+`Promise.race`. Harmless for a native `Promise`, but PostgREST query builders
+are bare thenables whose `then()` starts a fresh HTTP request on every
+subscription (verified against the pinned `postgrest-js@2.108.2` with a
+counting-fetch probe), so the ingest insert in `ingest-webhook/index.ts` ran its
+`INSERT` twice per accepted webhook — absorbed by the composite unique
+constraint, at the cost of doubled ingest write load and occasional spurious
+"Idempotency hit" logs for brand-new events. `withTimeout` now resolves its
+input exactly once and shares that single promise between the swallow and the
+race; `supabase/functions/_shared/utils.test.ts` pins the subscribe-once
+contract with counting thenables, and the `test:unit` tier now also discovers
+`_shared` tests. Wrapping further PostgREST builders in `withTimeout` (e.g. the
+worker's `claim_pending_events` RPC) is safe again.

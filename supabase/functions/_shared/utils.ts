@@ -72,9 +72,14 @@ export async function withTimeout<T>(
     }, timeoutMs);
   });
 
+  // A PostgREST query builder is a bare thenable whose then() starts a fresh
+  // HTTP request on every subscription, so subscribe to the input exactly once
+  // and share that native promise between the swallow and the race.
+  const wrapped = Promise.resolve(promise);
+
   try {
-    Promise.resolve(promise).catch(() => {}); // Swallow late rejections
-    return await Promise.race([Promise.resolve(promise), timeoutPromise]);
+    wrapped.catch(() => {}); // Swallow late rejections
+    return await Promise.race([wrapped, timeoutPromise]);
   } finally {
     if (timerId !== undefined) {
       clearTimeout(timerId);

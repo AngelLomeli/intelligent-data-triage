@@ -4,7 +4,7 @@
   },
   "tasks": {
     "test": "deno task test:unit && deno task test:integration",
-    "test:unit": "deno test --allow-env --allow-net --allow-read supabase/functions/ingest-webhook",
+    "test:unit": "deno test --allow-env --allow-net --allow-read supabase/functions/ingest-webhook supabase/functions/_shared",
     "test:integration": "deno test --allow-env --env-file=supabase/functions/.env --allow-net --allow-read supabase/functions/event-worker"
   },
   "imports": {
