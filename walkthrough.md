@@ -75,6 +75,11 @@ deno task test:integration
   payloads, coerces 64-bit user/chat identifiers cleanly, ignores edited
   messages gracefully, and correctly acknowledges unique constraint violations
   (idempotency).
+- **Telegram Adapter Unit Tests (4):** `fetchMediaStream` retries transient
+  Telegram failures (429/5xx) and throws once backoff is exhausted so the row
+  fails and the bounded retry redoes the transfer, while permanent refusals (an
+  `ok: false` payload such as the 20 MB `getFile` ceiling) return null so the
+  event still syncs without its attachment.
 - **Shared Utility Unit Tests (2):** Pin `withTimeout`'s subscribe-exactly-once
   contract with counting thenables, covering both the resolved and timed-out
   paths (PostgREST builders are bare thenables that re-issue their request on
@@ -95,4 +100,4 @@ deno task test:integration
   terminal state without touching the CRM, and reports the reason in the logs
   when the failure write itself is rejected and the row is left stranded.
 
-All 26 tests pass. Phase 1 is officially wrapped!
+All 30 tests pass. Phase 1 is officially wrapped!

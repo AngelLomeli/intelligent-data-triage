@@ -110,3 +110,21 @@ about the trail, not the recovery. `event-worker.test.ts` pins it by rejecting
 the row-state `PATCH` while letting the claim, reads and cleanup through, then
 asserting the row is genuinely stranded in `processing` _and_ that the reason
 reached the logs (verified failing against the previous implementation).
+
+### Resolved: media fetch bypassed `fetchWithRetry`, losing attachments on 429
+
+`TelegramAdapter.fetchMediaStream` called bare `fetch`, contrary to the
+`.agents/AGENTS.md` rule that all external calls go through `fetchWithRetry`.
+The cost was not just inconsistency: Telegram answers a rate-limited `getFile`
+with `ok: false`, which the adapter mapped to `null`, so the worker synced the
+row as `synced` with no attachment and no log line — a transient 429 silently
+and permanently dropped the file. Both calls now use `fetchWithRetry`, and
+failures are split by kind: transient statuses (429/5xx) throw after backoff is
+exhausted, so the row fails and the bounded retry redoes only the transfer (the
+extraction is already cached); permanent refusals (4xx or an `ok: false`
+payload, most often the Bot API's 20 MB `getFile` ceiling) return null so the
+event still reaches the CRM without its attachment rather than burning the retry
+budget on a transfer that can never succeed. Pinned by four adapter-level unit
+tests in the offline tier (`telegram.test.ts`), which collapse the retry backoff
+so they stay fast; two of them fail against the previous bare-`fetch`
+implementation.

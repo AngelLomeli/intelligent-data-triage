@@ -1,6 +1,23 @@
 import type { NormalizedEvent, SourceAdapter } from "../types.ts";
 import JSONBig from "json-bigint";
-import { logger, timingSafeEqual } from "$shared/utils.ts";
+import { fetchWithRetry, logger, timingSafeEqual } from "$shared/utils.ts";
+
+/**
+ * Splits media failures into the two cases that deserve opposite handling.
+ *
+ * Transient (429, 5xx): throw once `fetchWithRetry` has exhausted its backoff.
+ * The worker marks the row failed and the bounded retry redoes only the media
+ * transfer, since the extraction is already cached. Returning null here is what
+ * previously let a rate limit destroy an attachment permanently and silently.
+ *
+ * Permanent (4xx, or an `ok: false` payload — most often the Bot API's 20 MB
+ * getFile ceiling): return null so the event still reaches the CRM without its
+ * attachment. Failing the row instead would burn the retry budget on a transfer
+ * that can never succeed and strand the lead itself.
+ */
+function isTransientStatus(status: number): boolean {
+  return status === 429 || status >= 500;
+}
 
 const JSONBigSafe = JSONBig({ storeAsString: true });
 
@@ -168,25 +185,65 @@ export class TelegramAdapter implements SourceAdapter {
       return null;
     }
 
-    const getFileRes = await fetch(
+    const getFileRes = await fetchWithRetry(
       `https://api.telegram.org/bot${this.botToken}/getFile?file_id=${mediaRef}`,
       { signal },
     );
-    const getFileData = await getFileRes.json();
 
-    if (getFileData.ok && getFileData.result.file_path) {
-      const filePath = getFileData.result.file_path;
-      const downloadRes = await fetch(
-        `https://api.telegram.org/file/bot${this.botToken}/${filePath}`,
-        { signal },
-      );
-
-      if (!downloadRes.body) {
-        throw new Error("Failed to open stream from Telegram");
+    if (!getFileRes.ok) {
+      if (isTransientStatus(getFileRes.status)) {
+        throw new Error(
+          `Telegram getFile failed after retries (HTTP ${getFileRes.status})`,
+        );
       }
-      return downloadRes.body;
+      logger({
+        level: "warn",
+        service: "TelegramAdapter",
+        message:
+          `Telegram rejected getFile for ${mediaRef} (HTTP ${getFileRes.status}). Syncing without the attachment.`,
+      });
+      return null;
     }
 
-    return null;
+    const getFileData = await getFileRes.json();
+
+    if (!getFileData.ok || !getFileData.result?.file_path) {
+      // Reached only for permanent API-level refusals; transient ones are
+      // 429/5xx and were handled above.
+      logger({
+        level: "warn",
+        service: "TelegramAdapter",
+        message:
+          `Telegram declined to serve ${mediaRef}. Syncing without the attachment.`,
+        context: { description: getFileData.description },
+      });
+      return null;
+    }
+
+    const filePath = getFileData.result.file_path;
+    const downloadRes = await fetchWithRetry(
+      `https://api.telegram.org/file/bot${this.botToken}/${filePath}`,
+      { signal },
+    );
+
+    if (!downloadRes.ok) {
+      if (isTransientStatus(downloadRes.status)) {
+        throw new Error(
+          `Telegram media download failed after retries (HTTP ${downloadRes.status})`,
+        );
+      }
+      logger({
+        level: "warn",
+        service: "TelegramAdapter",
+        message:
+          `Telegram rejected the media download for ${mediaRef} (HTTP ${downloadRes.status}). Syncing without the attachment.`,
+      });
+      return null;
+    }
+
+    if (!downloadRes.body) {
+      throw new Error("Failed to open stream from Telegram");
+    }
+    return downloadRes.body;
   }
 }
