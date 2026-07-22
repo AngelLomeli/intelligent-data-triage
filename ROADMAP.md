@@ -94,3 +94,19 @@ caught by testing the misconfigured path rather than only the happy one.)
 `public.worker_dispatch_config()` gives operators a presence check for the
 deploy guide, and `supabase/seed.sql` now provisions both secrets so local
 development is explicitly configured rather than relying on a fallback.
+
+### Resolved: failure writes discarded their own errors
+
+`supabase-js` reports write failures in-band rather than throwing, and the two
+failure paths in `event-worker/index.ts` — the cognitive-error DLQ write and the
+batch handler's last-resort write — ignored the returned error. Both are the
+code whose entire job is recording why an attempt failed, which made them the
+only paths in the system that could fail without a trace: the row stayed in
+`processing`, the reason was discarded, and the `pg_cron` stale sweep reclaimed
+it minutes later with nothing in the logs connecting the two. Both now check the
+error and log the row id, the state they were trying to record, and the
+underlying write error. The sweep remains the recovery mechanism — the fix is
+about the trail, not the recovery. `event-worker.test.ts` pins it by rejecting
+the row-state `PATCH` while letting the claim, reads and cleanup through, then
+asserting the row is genuinely stranded in `processing` _and_ that the reason
+reached the logs (verified failing against the previous implementation).

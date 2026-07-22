@@ -194,10 +194,30 @@ async function processAndEnrichEvent(
           context: { actor: event.source_actor_id },
         });
 
-        await supabaseAdmin
+        // supabase-js reports write failures in-band, so an unchecked call
+        // here would lose the row state and the reason together: the row stays
+        // 'processing' and only the pg_cron stale sweep notices, minutes later,
+        // with nothing in the logs to explain it. The sweep is still the
+        // recovery mechanism -- this just makes sure the trail survives.
+        const { error: dlqWriteError } = await supabaseAdmin
           .from("inbox_events")
           .update({ sync_status: newSyncStatus, sync_error_log: syncError })
           .eq("id", rowId);
+
+        if (dlqWriteError) {
+          logger({
+            level: "error",
+            service: "Worker_DLQ",
+            message:
+              `Failed to record terminal state for row ${rowId}; it stays 'processing' until the recovery sweep reclaims it.`,
+            context: {
+              rowId,
+              attemptedStatus: newSyncStatus,
+              attemptedError: syncError,
+              writeError: dlqWriteError,
+            },
+          });
+        }
         return;
       }
     }
@@ -455,13 +475,34 @@ export default {
                   // Attempt accounting happens in claim_pending_events (the
                   // claim already incremented retry_count for this attempt);
                   // incrementing here as well would double-count.
-                  await supabaseAdmin
+                  //
+                  // This is the last-resort write: every other failure path
+                  // funnels here. supabase-js reports errors in-band, so
+                  // leaving it unchecked made this the one path in the system
+                  // that could fail without a trace -- the row would sit in
+                  // 'processing' until the stale sweep reclaimed it, with only
+                  // the line above to suggest anything had happened.
+                  const { error: failureWriteError } = await supabaseAdmin
                     .from("inbox_events")
                     .update({
                       sync_status: "failed",
                       sync_error_log: syncError,
                     })
                     .eq("id", dbEvent.id);
+
+                  if (failureWriteError) {
+                    logger({
+                      level: "error",
+                      service: "Worker_Lifecycle",
+                      message:
+                        `Failed to record failure for row ${dbEvent.id}; it stays 'processing' until the recovery sweep reclaims it.`,
+                      context: {
+                        rowId: dbEvent.id,
+                        attemptedError: syncError,
+                        writeError: failureWriteError,
+                      },
+                    });
+                  }
                 }
               }),
             );

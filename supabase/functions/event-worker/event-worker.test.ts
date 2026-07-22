@@ -395,6 +395,114 @@ Deno.test("Worker Router - Circuit Breaker Tripping", async (): Promise<void> =>
   }
 });
 
+Deno.test("Worker Router - Logs When the Failure Write Itself Fails", async (): Promise<void> => {
+  const { testDbClient, originalFetch, teardown } = setupWorkerEnvironment();
+  Deno.env.set("WORKER_TIMEOUT_MS", "50"); // force the batch-catch path
+  let testRowId: string | null = null;
+
+  // The failure write is the last thing standing between a crashed attempt and
+  // a row stranded in 'processing'. If it fails silently, the only remaining
+  // signal is the stale sweep minutes later. Capture stderr to prove the
+  // reason survives the failed write.
+  const capturedErrors: string[] = [];
+  const originalConsoleError = console.error;
+  console.error = (...args: unknown[]) => {
+    capturedErrors.push(args.map(String).join(" "));
+  };
+
+  globalThis.fetch = (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const url = typeof input === "string"
+      ? input
+      : input instanceof URL
+      ? input.toString()
+      : input.url;
+
+    if (url.includes("127.0.0.1:54321") || url.includes("localhost:54321")) {
+      // Reject only the row-state write; seeding, the claim RPC, reads and
+      // cleanup must reach the real stack.
+      if (init?.method === "PATCH" && url.includes("inbox_events")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ message: "simulated write failure" }),
+            { status: 500, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+      return originalFetch(input, init);
+    }
+
+    // Hang past the 50ms budget so the circuit breaker trips.
+    return new Promise((r) => setTimeout(() => r(new Response()), 200));
+  };
+
+  try {
+    const { data: seedData, error: seedError } = await testDbClient
+      .from("inbox_events")
+      .insert({
+        source_actor_id: "failure_write_test",
+        source_channel_id: "99999",
+        source_message_id: "112",
+        source_actor_name: "test_client",
+        raw_payload: "The failure write will be rejected.",
+        sync_status: "pending",
+      })
+      .select("id")
+      .single();
+
+    if (seedError) throw seedError;
+    testRowId = seedData.id;
+
+    const request = new Request("http://localhost/event-worker", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-internal-webhook-secret": "secure-internal-token",
+      },
+      body: JSON.stringify({
+        type: "WAKE_UP",
+        table: "inbox_events",
+        timestamp: new Date().toISOString(),
+      }),
+    });
+
+    const response = await WorkerRouter.fetch(request);
+    assertEquals(response.status, 200);
+
+    if (activeBackgroundTask) {
+      await activeBackgroundTask;
+    }
+
+    const { data: finalRecord, error: fetchError } = await testDbClient
+      .from("inbox_events")
+      .select("*")
+      .eq("id", testRowId)
+      .single();
+    if (fetchError) throw fetchError;
+
+    // The write was rejected, so the row is genuinely stranded -- that part is
+    // the recovery sweep's problem, and retry_count still bounds it.
+    assertEquals(finalRecord?.sync_status, "processing");
+    assertEquals(finalRecord?.retry_count, 1);
+
+    // ...but the reason must not vanish with it.
+    const report = capturedErrors.find((line) =>
+      line.includes("Failed to record failure")
+    );
+    assertNotEquals(report, undefined);
+    assertEquals(report!.includes(testRowId!), true);
+    assertEquals(report!.includes("timed out"), true);
+  } finally {
+    console.error = originalConsoleError;
+    if (testRowId) {
+      await testDbClient.from("inbox_events").delete().eq("id", testRowId);
+    }
+    teardown();
+  }
+});
+
 Deno.test("Worker Router - Poison Pill Routing", async (): Promise<void> => {
   const { testDbClient, originalFetch, teardown } = setupWorkerEnvironment();
   let testRowId: string | null = null;
