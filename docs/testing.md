@@ -138,6 +138,24 @@ This gives black-box coverage of the worker's behavior at its architectural
 boundaries — DB state transitions are real, external SaaS responses are
 controlled.
 
+### Collapsing retry backoff in the offline tier
+
+The Telegram adapter unit tests
+(`_shared/adapters/implementations/telegram.test.ts`) also replace
+`globalThis.setTimeout` with a zero-delay shim while they stub `fetch`.
+`fetchMediaStream` routes transient failures (429/5xx) through `fetchWithRetry`,
+whose exponential backoff (~1s + 2s + 4s) would otherwise make those cases spend
+several real seconds asleep — unacceptable in a tier whose purpose is to be fast
+and fully offline.
+
+The delay is collapsed in the test on purpose, rather than by adding a
+configurable-delay parameter to `fetchWithRetry`: the backoff duration is a
+test-timing concern, and threading it through the production signature would
+push that concern onto every caller. The shim changes only how long the sleep
+lasts, not the number of retries or the control flow, and each test restores the
+original `setTimeout` in its teardown. This is why the transient media tests
+assert real retry-then-throw behavior without costing real wall-clock time.
+
 ---
 
 ## 4. Continuous Integration

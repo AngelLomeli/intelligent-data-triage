@@ -12,8 +12,12 @@ import { TelegramAdapter } from "./telegram.ts";
 function stubFetch(handler: (url: string) => Response): () => void {
   const originalFetch = globalThis.fetch;
   // Collapse fetchWithRetry's exponential backoff to near-zero so the transient
-  // cases (which exhaust 3 retries) stay in the offline tier's time budget.
-  // This changes only the sleep duration, not the retry count or control flow.
+  // cases (which exhaust 3 retries: ~1s + 2s + 4s of real sleeping) stay within
+  // the offline tier's time budget. Deliberately done by zeroing setTimeout here
+  // rather than making the delay a parameter of fetchWithRetry: the backoff is a
+  // test-timing concern, and threading it through the production signature would
+  // leak that concern into every caller. This shim changes only sleep duration,
+  // not the retry count or control flow, and is restored in the teardown below.
   const originalSetTimeout = globalThis.setTimeout;
   globalThis.setTimeout =
     ((fn: (...args: unknown[]) => void) =>
