@@ -3,6 +3,65 @@ import WorkerRouter from "./index.ts";
 import { createClient } from "@supabase/supabase-js";
 import type { Database } from "$shared/database.types.ts";
 
+const LOCAL_STACK_URL = "http://127.0.0.1:54321";
+const WORKER_URL = `${LOCAL_STACK_URL}/functions/v1/event-worker`;
+
+// Captured at module load, before any test replaces globalThis.fetch.
+const pristineFetch = globalThis.fetch;
+
+/**
+ * Refuse to run if a second event-worker is live on the local stack.
+ *
+ * These tests seed rows that fire the real `on_event_inserted` trigger, and the
+ * wake-up ping carries no row IDs — any worker listening will claim the batch
+ * via `claim_pending_events` and race the in-process worker under test, using
+ * the real credentials in `supabase/functions/.env` (unmocked: real OpenAI
+ * calls, real CRM writes). The symptom is a ~30% flake rate whose signature is
+ * a row left in `processing`, which reads like a bug in SKIP LOCKED or
+ * withTimeout rather than an environment problem.
+ *
+ * Kong's status distinguishes the states unambiguously:
+ *   503 -> no edge-runtime upstream; nothing can answer the ping. Safe.
+ *   401 -> a worker is served and fail-closed on the internal secret.
+ *   500 -> a worker is served but has no INTERNAL_WEBHOOK_SECRET set.
+ *   502 -> `supabase functions serve` is alive but its container is gone.
+ *
+ * Limits: a worker that boots mid-run is not caught, and if the
+ * `event_worker_url` vault secret is ever set locally the database will ping
+ * somewhere this probe does not look.
+ */
+async function assertNoRivalWorker(): Promise<void> {
+  let status: number;
+
+  try {
+    const response = await pristineFetch(WORKER_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      // No secret header: this probe is rejected at auth and cannot claim rows.
+      body: JSON.stringify({ type: "PREFLIGHT" }),
+    });
+    status = response.status;
+    await response.body?.cancel();
+  } catch (cause) {
+    throw new Error(
+      `Preflight failed: cannot reach the local stack at ${LOCAL_STACK_URL}. ` +
+        `Start it with \`supabase start -x edge-runtime\` (see docs/testing.md).`,
+      { cause },
+    );
+  }
+
+  if (status !== 503) {
+    throw new Error(
+      `Refusing to run: a second event-worker answered at ${WORKER_URL} (HTTP ${status}).\n` +
+        `It will claim seeded rows using your real .env credentials and race these tests.\n` +
+        `Stop \`supabase functions serve\` (deno task start), then re-run.\n` +
+        `CI parity: supabase start -x edge-runtime`,
+    );
+  }
+}
+
+await assertNoRivalWorker();
+
 function setupWorkerEnvironment() {
   const envCache = {
     INTERNAL_WEBHOOK_SECRET: Deno.env.get("INTERNAL_WEBHOOK_SECRET"),
@@ -15,7 +74,7 @@ function setupWorkerEnvironment() {
     TELEGRAM_BOT_TOKEN: Deno.env.get("TELEGRAM_BOT_TOKEN"),
   };
 
-  const LOCAL_DB_URL = "http://127.0.0.1:54321";
+  const LOCAL_DB_URL = LOCAL_STACK_URL;
   const LOCAL_SERVICE_KEY = Deno.env.get("TEST_SUPABASE_SERVICE_ROLE_KEY");
 
   if (!LOCAL_SERVICE_KEY) {

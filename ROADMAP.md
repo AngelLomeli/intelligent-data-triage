@@ -54,3 +54,21 @@ race; `supabase/functions/_shared/utils.test.ts` pins the subscribe-once
 contract with counting thenables, and the `test:unit` tier now also discovers
 `_shared` tests. Wrapping further PostgREST builders in `withTimeout` (e.g. the
 worker's `claim_pending_events` RPC) is safe again.
+
+### Resolved: integration suite raced by a served worker
+
+The integration tier seeds rows that fire the real `on_event_inserted` trigger,
+and the `pg_net` wake-up ping carries no row IDs — so any worker reachable on
+the local stack answered it and claimed the batch via `claim_pending_events`,
+racing the in-process worker under test. Running `supabase functions serve`
+(`deno task start`) alongside the suite was enough to trigger it: 3 of 10 runs
+failed, versus 0 of 15 with nothing served. The rival worker runs unmocked
+against the real `supabase/functions/.env`, so stolen rows cost real OpenAI
+extractions and would have written real CRM records had the local HubSpot token
+authenticated. The symptom — a row left in `processing` — misdirects toward
+`SKIP LOCKED` or `withTimeout` rather than the environment.
+`event-worker.test.ts` now probes the worker URL at module load and refuses to
+run unless Kong returns 503 (no edge-runtime upstream); 401, 500, and 502 all
+indicate a live worker. Note this is detection, not isolation: the structural
+fix is a dedicated test stack, complicated by the migration's hardcoded
+`host.docker.internal:54321` fallback URL.

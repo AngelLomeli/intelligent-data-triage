@@ -75,6 +75,10 @@ deno task test:integration
   payloads, coerces 64-bit user/chat identifiers cleanly, ignores edited
   messages gracefully, and correctly acknowledges unique constraint violations
   (idempotency).
+- **Shared Utility Unit Tests (2):** Pin `withTimeout`'s subscribe-exactly-once
+  contract with counting thenables, covering both the resolved and timed-out
+  paths (PostgREST builders are bare thenables that re-issue their request on
+  every subscription).
 - **Worker Integration Tests (17):** Locks pending events, hits OpenAI
   structured extraction, performs Contact/Company checks in HubSpot, creates
   deals, handles cache bypasses, safely enforces execution timeouts (and
@@ -90,4 +94,4 @@ deno task test:integration
   source message), and lands processed general inquiries in the `no_action`
   terminal state without touching the CRM.
 
-All 23 tests pass. Phase 1 is officially wrapped!
+All 25 tests pass. Phase 1 is officially wrapped!

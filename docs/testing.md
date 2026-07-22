@@ -43,6 +43,37 @@ keys or network access.
 - [Deno](https://deno.land/) ≥ 2.0
 - [Docker](https://www.docker.com/) (running)
 - [Supabase CLI](https://supabase.com/docs/guides/cli)
+- **No other event-worker running** — see below. The suite enforces this and
+  will refuse to start otherwise.
+
+### Nothing else may be serving the worker
+
+Seeded rows fire the real `on_event_inserted` trigger, and the `pg_net` wake-up
+ping carries no row IDs — it is a generic "go check the queue" signal. **Any**
+worker reachable on the local stack will answer it and claim the batch via
+`claim_pending_events`, racing the in-process worker these tests actually
+exercise. That second worker runs unmocked, with the real credentials in
+`supabase/functions/.env`: real OpenAI extractions, and real CRM writes if your
+HubSpot token authenticates.
+
+Measured on this repo: ~30% of runs failed with a worker being served, 0 of 15
+without. The failure is self-disguising — the row is left in `processing`, which
+reads like a bug in `SKIP LOCKED` or `withTimeout` rather than an environment
+problem.
+
+So: do not run `supabase functions serve` (`deno task start`) while running the
+integration suite. The suite probes the worker URL at startup and aborts with an
+explanatory error if anything answers, so this is enforced rather than
+remembered.
+
+Two things worth knowing:
+
+- The edge-runtime container can **outlive** the `supabase functions serve`
+  session that created it. Check `docker ps | grep edge_runtime`, not just your
+  open terminals.
+- On Supabase CLI 2.109.0, `supabase start` does _not_ bring up the edge
+  runtime, so a plain local stack is safe. If your CLI version does start it,
+  exclude it: `supabase start -x edge-runtime` — which is what CI does.
 
 ### Setup
 
