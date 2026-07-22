@@ -107,6 +107,18 @@ select vault.create_secret(
 );
 ```
 
+3. Verify both landed before moving on:
+
+```sql
+select * from public.worker_dispatch_config();
+```
+
+Both rows must report `configured = t`. If either is missing or blank,
+`invoke_worker_webhook()` logs a warning and skips dispatch rather than guessing
+at a URL — the worker is never signaled, and rows sit in `pending` until this is
+corrected. This check is the cheapest way to catch a typo'd secret name, which
+is otherwise only visible in the Postgres logs.
+
 ---
 
 ## 4. Deploy Edge Functions

@@ -70,5 +70,27 @@ authenticated. The symptom — a row left in `processing` — misdirects toward
 `event-worker.test.ts` now probes the worker URL at module load and refuses to
 run unless Kong returns 503 (no edge-runtime upstream); 401, 500, and 502 all
 indicate a live worker. Note this is detection, not isolation: the structural
-fix is a dedicated test stack, complicated by the migration's hardcoded
-`host.docker.internal:54321` fallback URL.
+fix is a dedicated test stack.
+
+### Resolved: `invoke_worker_webhook()` failed open on missing vault secrets
+
+The dispatch function substituted a local development URL and the well-known
+token `local_dev_fallback_unsecured` whenever a vault lookup missed, so a
+production deploy with a typo'd secret name stalled silently: pings went to a
+host that does not resolve, rows accumulated in `pending`, and the recovery cron
+re-pinged the same dead address every five minutes with nothing in the logs. The
+fallback also coupled environments — any database carrying this schema pinged
+port 54321 on the Docker host regardless of whose worker was there, which is
+what made a second local stack leak into a dev environment.
+
+`20260722183755_harden_worker_dispatch_config.sql` removes both fallbacks: a
+missing or blank secret now raises a warning naming it and skips dispatch.
+Crucially it does not raise an exception — the function runs inside the
+`on_event_inserted` trigger, so raising would roll back the ingest and drop the
+event, which is worse than the stall it would report. (The first draft of the
+fix did exactly that: `missing || 'event_worker_url'` resolved to
+`anyarray || anyarray` and aborted the insert with "malformed array literal",
+caught by testing the misconfigured path rather than only the happy one.)
+`public.worker_dispatch_config()` gives operators a presence check for the
+deploy guide, and `supabase/seed.sql` now provisions both secrets so local
+development is explicitly configured rather than relying on a fallback.

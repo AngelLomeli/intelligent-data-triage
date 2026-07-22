@@ -85,6 +85,26 @@ select vault.create_secret(
 
 > **Important:** The vault secret names must be exactly `event_worker_url` and
 > `event_worker_token` — these are the names the
-> `public.invoke_worker_webhook()` function looks up. If they are missing, the
-> function falls back to local-development defaults and the worker will never be
-> signaled in production.
+> `public.invoke_worker_webhook()` function looks up.
+
+If either secret is missing or blank, the function does not guess. It logs a
+warning naming the missing secret and skips dispatch entirely, so the worker is
+never signaled and rows accumulate in `pending` until the configuration is
+fixed. (It deliberately does not raise: the function runs inside the ingest
+transaction, so raising would roll back the insert and drop the event.)
+
+Confirm the configuration after deploying:
+
+```sql
+select * from public.worker_dispatch_config();
+```
+
+```text
+    secret_name     | configured
+--------------------+------------
+ event_worker_token | t
+ event_worker_url   | t
+```
+
+Both must report `t`. The check reports presence only and never returns secret
+values.
