@@ -81,6 +81,49 @@ async function parseJsonResponse<T>(response: Response): Promise<T> {
   return JSON.parse(text) as T;
 }
 
+/**
+ * Build a diagnostic string from a failed HubSpot response for `sync_error_log`.
+ *
+ * HubSpot returns a JSON error body carrying `message` and `category` (e.g. a
+ * `VALIDATION_ERROR` naming the offending property, or the owner ID that
+ * doesn't exist). Surfacing that turns an undiagnosable "Failed to create X"
+ * into something an operator can act on without reproducing the call. The body
+ * has not been read on the error path — `parseJsonResponse` only runs on
+ * success — so reading it here is safe. Length-capped so a stray HTML gateway
+ * page can't bloat the row.
+ */
+async function describeFailure(response: Response): Promise<string> {
+  let body = "";
+  try {
+    body = await response.text();
+  } catch {
+    // An unreadable body still leaves us the status line below.
+  }
+
+  let detail = body.trim();
+  if (detail) {
+    try {
+      const parsed = JSON.parse(detail) as {
+        message?: string;
+        category?: string;
+      };
+      if (parsed?.message) {
+        detail = parsed.category
+          ? `${parsed.message} (${parsed.category})`
+          : parsed.message;
+      }
+    } catch {
+      // Non-JSON body (e.g. a gateway error page): keep the raw text as-is.
+    }
+  }
+
+  detail = detail.slice(0, 500);
+  const status = `HTTP ${response.status}${
+    response.statusText ? ` ${response.statusText}` : ""
+  }`;
+  return detail ? `${status}: ${detail}` : status;
+}
+
 async function executeWithConflictResolution(
   createCall: () => Promise<Response>,
   fallbackSearchCall: () => Promise<Response>,
@@ -106,7 +149,8 @@ async function executeWithConflictResolution(
       }
     }
     throw new Error(
-      `Failed to resolve ${entityName} record via 409 fallback search.`,
+      `Failed to resolve ${entityName} record via 409 fallback search ` +
+        `(fallback search returned HTTP ${fallbackSearchResponse.status} with no matching record).`,
     );
   }
 
@@ -288,7 +332,11 @@ export class HubSpotAdapter implements DestinationAdapter<LeadExtraction> {
       if (typeof result === "string") return result;
 
       if (!result.ok) {
-        throw new Error("Failed to create Contact record in HubSpot");
+        throw new Error(
+          `Failed to create Contact record in HubSpot — ${await describeFailure(
+            result,
+          )}`,
+        );
       }
 
       const createData = await parseJsonResponse<HubSpotCreateResponse>(result);
@@ -365,7 +413,11 @@ export class HubSpotAdapter implements DestinationAdapter<LeadExtraction> {
 
     if (typeof result === "string") return result;
     if (!result.ok) {
-      throw new Error("Failed to create Company record in HubSpot");
+      throw new Error(
+        `Failed to create Company record in HubSpot — ${await describeFailure(
+          result,
+        )}`,
+      );
     }
 
     const data = await parseJsonResponse<HubSpotCreateResponse>(result);
@@ -521,7 +573,11 @@ Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
       signal,
     });
 
-    if (!response.ok) throw new Error("Failed to create Deal in HubSpot");
+    if (!response.ok) {
+      throw new Error(
+        `Failed to create Deal in HubSpot — ${await describeFailure(response)}`,
+      );
+    }
     const data = await parseJsonResponse<HubSpotCreateResponse>(response);
     return data.id;
   }
@@ -608,7 +664,13 @@ Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
       signal,
     });
 
-    if (!response.ok) throw new Error("Failed to create Ticket in HubSpot");
+    if (!response.ok) {
+      throw new Error(
+        `Failed to create Ticket in HubSpot — ${await describeFailure(
+          response,
+        )}`,
+      );
+    }
     const data = await parseJsonResponse<HubSpotCreateResponse>(response);
     return data.id;
   }

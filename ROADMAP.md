@@ -175,3 +175,20 @@ unaffected — `types` only supplies ambient declarations for the checker, and t
 edge runtime provides `EdgeRuntime` regardless. Note CI does not yet run
 `deno check` under either config, so this guards against regression only once
 such a step is added.
+
+### Resolved: HubSpot failures recorded no status or body
+
+Every HubSpot create failure threw a bare `Failed to create X in HubSpot`, and
+that string is what the worker writes to `sync_error_log` — so a real
+misconfiguration (a wrong `hubspot_owner_id`, an unprovisioned custom property)
+was undiagnosable from the row: no HTTP status, none of HubSpot's own
+`message`/`category` error detail. A `describeFailure` helper now reads the
+error body (safe on the failure path — `parseJsonResponse` only runs on
+success), extracts HubSpot's `message` and `category` for JSON bodies, falls
+back to raw text for non-JSON (gateway) responses, caps the length so a stray
+HTML page can't bloat the row, and prefixes the HTTP status. The five throw
+sites (contact/company/deal/ticket creates and the 409-fallback) append it while
+keeping their original prefixes, so existing assertions still hold. Pinned by
+`hubspot.test.ts` (offline, stubbed fetch), verified failing against the
+previous bare-message implementation. The general rule — failures must carry the
+status and body, not a generic label — is codified in `.agents/AGENTS.md`.

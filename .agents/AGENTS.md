@@ -29,6 +29,13 @@ logger({
   properties. Always use the `YYYY-MM-DD` string format (e.g.,
   `date.toISOString().split('T')[0]`) for Date-type properties to avoid
   cross-platform timezone offsets and validation rejections.
+- **Failures must carry their evidence.** When an external call fails, the error
+  a worker records ends up in `sync_error_log` and is often the only forensic
+  trace. Include the HTTP status and the response body (these APIs return a
+  `message`/`category` naming the offending field) rather than a generic label
+  like "Failed to create X" — the difference is a diagnosable row versus an
+  undiagnosable one. Cap the length so a stray HTML gateway page can't bloat the
+  row.
 
 ## 3. Database & State Machine
 
