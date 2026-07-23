@@ -63,3 +63,16 @@ logger({
   this state can leak across concurrent invocations. Always pass environment
   configurations into centralized factory functions or use strict Dependency
   Injection.
+- **Two lockfiles:** there are two `deno.lock` files. The root one governs the
+  test tasks; `supabase/functions/deno.lock` governs `supabase functions serve`
+  and the edge deploy (`config.toml` sets
+  `import_map = "./functions/deno.json"`). A dependency version change in
+  `functions/deno.json` must update **both** — a root-only update leaves
+  production pinned to the old version while the tests pass on the new one.
+  Verify with `deno info <entrypoint>` that the intended version is actually in
+  the module graph, not just present in the lock.
+- **External SDK contracts get an offline unit test.** Each adapter pins the
+  exact third-party surface it depends on with a `*.test.ts` beside it
+  (`openai.test.ts`, `telegram.test.ts`) that stubs `globalThis.fetch`. These
+  are the drift detectors for an SDK major bump: run them against the new
+  version before trusting it, and keep them green.

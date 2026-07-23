@@ -7,7 +7,7 @@
     "@std/assert": "jsr:@std/assert@^1",
     "@supabase/functions-js": "jsr:@supabase/functions-js@^2",
     "@supabase/supabase-js": "npm:@supabase/supabase-js@2",
-    "openai": "npm:openai@5",
+    "openai": "npm:openai@6",
     "json-bigint": "npm:json-bigint@1.0.0"
   }
 }

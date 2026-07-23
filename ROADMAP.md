@@ -28,6 +28,15 @@ adapter and a configurable base URL on the OpenAI adapter (enabling any
 OpenAI-compatible endpoint), so the extraction layer is demonstrably not
 vendor-locked.
 
+The OpenAI SDK is on `openai@6` (resolved 6.45.0). The v6 major drops
+`node-fetch` for builtin `fetch` and ships zero dependencies, which suits the
+Deno edge runtime; the adapter's surface (`responses.create`, `output_text`,
+`OpenAI.APIError.code`) was unchanged by the bump. `openai.test.ts` pins that
+surface offline and passed identically against v5 and v6, which is how the
+upgrade was verified to be non-breaking. Both lockfiles (root and
+`supabase/functions/`) were updated; see the two-lockfile note in
+`.agents/AGENTS.md`.
+
 ## Hardening backlog
 
 The original backlog is fully resolved: constant-time webhook-secret comparison

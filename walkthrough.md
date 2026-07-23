@@ -80,6 +80,13 @@ deno task test:integration
   fails and the bounded retry redoes the transfer, while permanent refusals (an
   `ok: false` payload such as the 20 MB `getFile` ceiling) return null so the
   event still syncs without its attachment.
+- **OpenAI Adapter Unit Tests (5):** Pin the exact SDK surface the adapter
+  depends on — `responses.create`, the `output_text` accessor, and
+  `OpenAI.APIError.code` — so a future SDK bump that changes any of it fails
+  offline here rather than in production: output_text is parsed into a
+  `LeadExtraction`, empty output throws, both ignorable error codes
+  (`content_policy_violation`, `context_length_exceeded`) map to `IGNORE_EVENT`,
+  and any other API error propagates as a real failure.
 - **Shared Utility Unit Tests (2):** Pin `withTimeout`'s subscribe-exactly-once
   contract with counting thenables, covering both the resolved and timed-out
   paths (PostgREST builders are bare thenables that re-issue their request on
@@ -101,4 +108,4 @@ deno task test:integration
   terminal state without touching the CRM, and reports the reason in the logs
   when the failure write itself is rejected and the row is left stranded.
 
-All 31 tests pass. Phase 1 is officially wrapped!
+All 36 tests pass. Phase 1 is officially wrapped!

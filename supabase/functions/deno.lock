@@ -6,7 +6,7 @@
     "jsr:@supabase/functions-js@2": "2.108.2",
     "npm:@supabase/supabase-js@2": "2.108.2",
     "npm:json-bigint@1.0.0": "1.0.0",
-    "npm:openai@5": "5.23.2",
+    "npm:openai@6": "6.45.0",
     "npm:openai@^4.52.5": "4.104.0"
   },
   "jsr": {
@@ -267,9 +267,8 @@
       ],
       "bin": true
     },
-    "openai@5.23.2": {
-      "integrity": "sha512-MQBzmTulj+MM5O8SKEk/gL8a7s5mktS9zUtAkU257WjvobGc9nKcBuVwjyEEcb9SI8a8Y2G/mzn3vm9n1Jlleg==",
-      "bin": true
+    "openai@6.45.0": {
+      "integrity": "sha512-5DQVNErssk0afNpTTHUm/qZPU4iKR9OYdNid8Ib4puq4gHNNvGWZht2zY4h9a8JMF949Ik6m8gQutllVPbjdnw=="
     },
     "tr46@0.0.3": {
       "integrity": "sha512-N3WMsuqV66lT30CrXNbEjx4GEwlow3v6rr4mCcv6prnfwhS01rkgyFdjPNBYd9br7LpXV1+Emh01fHnq2Gdgrw=="
@@ -300,7 +299,7 @@
       "jsr:@supabase/functions-js@2",
       "npm:@supabase/supabase-js@2",
       "npm:json-bigint@1.0.0",
-      "npm:openai@5"
+      "npm:openai@6"
     ]
   }
 }
