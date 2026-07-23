@@ -84,9 +84,10 @@ deno task test:integration
   contract with counting thenables, covering both the resolved and timed-out
   paths (PostgREST builders are bare thenables that re-issue their request on
   every subscription).
-- **Worker Integration Tests (18):** Locks pending events, hits OpenAI
-  structured extraction, performs Contact/Company checks in HubSpot, creates
-  deals, handles cache bypasses, safely enforces execution timeouts (and
+- **Worker Integration Tests (19):** Locks pending events, claims them
+  oldest-first (FIFO, so no row is starved under a sustained backlog), hits
+  OpenAI structured extraction, performs Contact/Company checks in HubSpot,
+  creates deals, handles cache bypasses, safely enforces execution timeouts (and
   verifies a timed-out attempt's abandoned work cannot write row state after the
   fact), routes support requests to the tickets API, handles HubSpot 409
   conflict resolutions (TOCTOU), successfully processes media attachments into
@@ -100,4 +101,4 @@ deno task test:integration
   terminal state without touching the CRM, and reports the reason in the logs
   when the failure write itself is rejected and the row is left stranded.
 
-All 30 tests pass. Phase 1 is officially wrapped!
+All 31 tests pass. Phase 1 is officially wrapped!

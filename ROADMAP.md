@@ -128,3 +128,25 @@ budget on a transfer that can never succeed. Pinned by four adapter-level unit
 tests in the offline tier (`telegram.test.ts`), which collapse the retry backoff
 so they stay fast; two of them fail against the previous bare-`fetch`
 implementation.
+
+### Resolved: `claim_pending_events` was not FIFO
+
+The claim CTE selected `pending` rows with no `ORDER BY`, leaving Postgres free
+to return them in heap order. Under a sustained backlog that is no fairness
+guarantee — a row can sit unclaimed indefinitely while newer rows are drained
+ahead of it. `20260723000429_claim_pending_events_fifo.sql` adds
+`order by created_at` so the claim is oldest-first (and because a retried row
+keeps its original `created_at`, a requeued failure is prioritized over fresh
+arrivals rather than starved by them), backed by a partial index
+`idx_events_pending_created_at on (created_at) where sync_status = 'pending'` so
+the ordered scan doesn't sort the whole backlog on every claim — confirmed via
+`EXPLAIN` (an ordered index scan with no `Sort` node). The `ORDER BY` decides
+_which_ rows are claimed, not the order `RETURNING` emits them; the worker
+processes a batch concurrently and does not depend on order. Pinned by an
+integration test that seeds rows whose `created_at` order is the reverse of
+their insertion order and asserts the oldest are claimed first (verified failing
+against the previous implementation). The DLQ sweep in the base migration has a
+milder, self-limiting cousin of this (its `LIMIT 10` requeue is also unordered),
+but requeued rows leave the stale predicate immediately and rows exit at
+`retry_count = 5`, so it cannot starve a row the way an unordered claim could;
+left as-is to keep this change scoped to the claim.

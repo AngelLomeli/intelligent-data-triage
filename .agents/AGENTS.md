@@ -34,6 +34,11 @@ logger({
 
 - Never perform bulk status updates without `FOR UPDATE SKIP LOCKED` to prevent
   concurrent isolates from executing duplicate workloads.
+- **Claim oldest-first:** a batch-claim query that selects `pending` rows must
+  `ORDER BY created_at` before `LIMIT ... FOR UPDATE SKIP LOCKED`. Without it
+  the claim runs in heap order, which under a sustained backlog can starve a row
+  indefinitely while newer rows are drained ahead of it. The ordering decides
+  _which_ rows are claimed, not the order they are returned.
 - **Attempt accounting:** `retry_count` counts processing attempts and is
   incremented in exactly one place — `claim_pending_events`, at claim time.
   Never add increments to individual failure paths in the worker: per-path

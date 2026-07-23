@@ -503,6 +503,79 @@ Deno.test("Worker Router - Logs When the Failure Write Itself Fails", async (): 
   }
 });
 
+Deno.test("Worker Router - Claims Pending Events Oldest-First (FIFO)", async (): Promise<void> => {
+  const { testDbClient, teardown } = setupWorkerEnvironment();
+  const seededIds: string[] = [];
+
+  // claim_pending_events must hand out the oldest pending rows first, or a row
+  // can be starved indefinitely under a sustained backlog. Seed three rows
+  // whose created_at order is the reverse of their insertion order, and far
+  // enough in the past to sort ahead of any incidental pending row, so the
+  // assertion turns on ordering rather than insertion sequence.
+  const now = Date.now();
+  const ages = {
+    newest: new Date(now - 1 * 3600_000).toISOString(),
+    middle: new Date(now - 2 * 3600_000).toISOString(),
+    oldest: new Date(now - 3 * 3600_000).toISOString(),
+  };
+
+  try {
+    // Insert newest-first so physical/insertion order != created_at order.
+    for (
+      const [label, created_at] of [
+        ["newest", ages.newest],
+        ["middle", ages.middle],
+        ["oldest", ages.oldest],
+      ] as const
+    ) {
+      const { data, error } = await testDbClient
+        .from("inbox_events")
+        .insert({
+          source_actor_id: "fifo_claim_test",
+          source_channel_id: "99123",
+          source_message_id: label,
+          source_actor_name: "test_client",
+          raw_payload: `fifo ${label}`,
+          sync_status: "pending",
+          created_at,
+        })
+        .select("id")
+        .single();
+      if (error) throw error;
+      seededIds.push(data.id);
+    }
+    const [newestId, middleId, oldestId] = seededIds;
+
+    // Claim two: FIFO must return the two oldest (oldest, middle) -- which are
+    // also the two oldest rows in the table -- not the two most recently
+    // inserted.
+    const { data: firstClaim, error: firstError } = await testDbClient
+      .rpc("claim_pending_events", { batch_size: 2 });
+    if (firstError) throw firstError;
+
+    const firstIds = (firstClaim ?? []).map((r) => r.id);
+    assertEquals(firstIds.length, 2);
+    assertEquals(firstIds.includes(oldestId), true);
+    assertEquals(firstIds.includes(middleId), true);
+    assertEquals(
+      firstIds.includes(newestId),
+      false,
+      "the newest row must not be claimed before the two older ones",
+    );
+
+    // The newest row is only reached on the next claim.
+    const { data: secondClaim, error: secondError } = await testDbClient
+      .rpc("claim_pending_events", { batch_size: 2 });
+    if (secondError) throw secondError;
+    assertEquals((secondClaim ?? []).map((r) => r.id).includes(newestId), true);
+  } finally {
+    if (seededIds.length > 0) {
+      await testDbClient.from("inbox_events").delete().in("id", seededIds);
+    }
+    teardown();
+  }
+});
+
 Deno.test("Worker Router - Poison Pill Routing", async (): Promise<void> => {
   const { testDbClient, originalFetch, teardown } = setupWorkerEnvironment();
   let testRowId: string | null = null;
