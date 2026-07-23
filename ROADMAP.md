@@ -159,3 +159,19 @@ milder, self-limiting cousin of this (its `LIMIT 10` requeue is also unordered),
 but requeued rows leave the stale predicate immediately and rows exit at
 `retry_count = 5`, so it cannot starve a row the way an unordered claim could;
 left as-is to keep this change scoped to the claim.
+
+### Resolved: functions config could not be type-checked
+
+`deno check --config supabase/functions/deno.json` failed with
+`TS2304: Cannot find name 'EdgeRuntime'`. The `EdgeRuntime` global is declared
+in `_shared/globals.d.ts`, which the root `deno.json` wires in via
+`compilerOptions.types` but `functions/deno.json` did not — so the config that
+governs `supabase functions serve` and the edge deploy could not type-check the
+worker at all. (The test tasks run under the root config, so the suite never
+surfaced it.) Adding the same `compilerOptions.types` entry to
+`functions/deno.json`, with the path relative to that file
+(`./_shared/globals.d.ts`), makes both configs type-check clean. Runtime is
+unaffected — `types` only supplies ambient declarations for the checker, and the
+edge runtime provides `EdgeRuntime` regardless. Note CI does not yet run
+`deno check` under either config, so this guards against regression only once
+such a step is added.

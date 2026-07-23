@@ -1,4 +1,7 @@
 {
+  "compilerOptions": {
+    "types": ["./_shared/globals.d.ts"]
+  },
   "tasks": {
     "start": "supabase functions serve --no-verify-jwt"
   },
