@@ -23,8 +23,10 @@ logger({
 - All external API interactions (HubSpot, OpenAI, Telegram) must be wrapped in
   `fetchWithRetry` to implement jittered exponential backoff for rate limit
   protection.
-- Network and database operations must use circuit breakers (`withTimeout`) to
-  prevent hanging promises from exhausting edge function runtime limits.
+- Network and database operations must use timeouts (`withTimeout`) to prevent
+  hanging promises from exhausting edge function runtime limits. (`withTimeout`
+  is a per-call timeout with cancellation, not a circuit breaker — it holds no
+  cross-call failure state.)
 - **HubSpot Date Properties:** HubSpot CRM is notoriously strict with date
   properties. Always use the `YYYY-MM-DD` string format (e.g.,
   `date.toISOString().split('T')[0]`) for Date-type properties to avoid
@@ -80,6 +82,18 @@ logger({
   the module graph, not just present in the lock.
 - **External SDK contracts get an offline unit test.** Each adapter pins the
   exact third-party surface it depends on with a `*.test.ts` beside it
-  (`openai.test.ts`, `telegram.test.ts`) that stubs `globalThis.fetch`. These
-  are the drift detectors for an SDK major bump: run them against the new
-  version before trusting it, and keep them green.
+  (`openai.test.ts`, `telegram.test.ts`, `hubspot.test.ts`) that stubs
+  `globalThis.fetch`. These are the drift detectors for an SDK major bump: run
+  them against the new version before trusting it, and keep them green.
+
+## Deferred cleanups
+
+Tracked here so they survive between sessions:
+
+- **Finish the "circuit breaker" → "timeout" rename.** The prose (README) and
+  the `config.ts` and rule comments were corrected — `withTimeout` is a timeout
+  with cancellation, not a circuit breaker (no cross-call failure state). Still
+  outstanding: the integration test is named
+  `Worker Router - Circuit Breaker Tripping` with matching inline comments, and
+  `drafts/edge-runtime-race.md` refers to it by that name. Rename the test and
+  update the draft reference in a future pass.

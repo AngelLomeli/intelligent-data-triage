@@ -106,10 +106,10 @@ The processing pipeline is designed to remain responsive under burst traffic
 while preventing duplicate processing and safely recovering from transient
 failures:
 
-- **Jittered Exponential Backoff:** All downstream network interactions
-  (HubSpot/OpenAI) are wrapped in custom circuit breakers (`withTimeout`) and
-  exponential backoff retry algorithms to gracefully absorb transient API rate
-  limits (HTTP 429).
+- **Jittered Exponential Backoff:** Downstream network calls (HubSpot/OpenAI) go
+  through `fetchWithRetry`, which absorbs transient rate limits (HTTP 429) and
+  5xx errors with jittered exponential backoff, while `withTimeout` caps each
+  attempt's execution budget and cancels work that overruns it.
 - **Strict Idempotency:** Composite unique constraints (`source_channel_id`,
   `source_message_id`) ensure duplicate webhook deliveries cannot create
   duplicate records. The same key enforces idempotency at the destination:
@@ -131,12 +131,12 @@ failures:
   loop, the worker bypasses expensive OpenAI extractions and media transfers if
   the intermediate payload was successfully cached on the prior attempt.
 
-## Enterprise Observability
+## Structured Logging
 
-All system operations bypass standard console outputs in favor of a unified JSON
-logging module (`$shared/utils.ts`). Every log uses a
-`{ level, service, message, context }` schema to easily support SIEM indexing
-and recovery auditing.
+All system operations use a unified JSON logging module (`$shared/utils.ts`)
+instead of raw console output. Every log line is a
+`{ level, service, message, context }` object — structured JSON that a
+downstream log collector or SIEM can ingest for indexing and recovery auditing.
 
 ## Design Goals
 

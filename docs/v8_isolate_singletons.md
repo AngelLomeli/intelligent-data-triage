@@ -5,6 +5,17 @@
 > Is it safe to cache a Supabase client at the module level in an Edge Function,
 > or does the warm V8 isolate pool create a state leakage risk?
 
+> **Status note:** This analysis concludes that caching the Supabase admin
+> client at module scope is safe and would shave ~1–2 ms per invocation. The
+> codebase nonetheless does **not** cache it: `getSupabaseAdmin` in
+> `$shared/utils.ts` returns a fresh client per call, taking its URL and key as
+> injected arguments. The saving is negligible against the ingestion and LLM
+> latency that dominate a request, and a stateless factory keeps the code
+> aligned with the "no module-level singletons" rule in `.agents/AGENTS.md` and
+> trivially clear of the leak classes catalogued below. The analysis is kept
+> because knowing _why_ caching would be safe is what lets you make that call
+> deliberately rather than by cargo cult.
+
 ## What Supabase Edge Functions Actually Do
 
 Supabase Edge Functions run on Deno Deploy, which uses a pool of **warm V8

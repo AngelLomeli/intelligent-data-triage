@@ -1,7 +1,7 @@
 export const CONFIG = {
   /**
    * The maximum time (in milliseconds) the ingestion endpoint will wait for the
-   * database to insert a row before triggering the circuit breaker.
+   * database to insert a row before the timeout aborts the insert.
    */
   DB_TIMEOUT_MS: 4000,
 
@@ -13,7 +13,7 @@ export const CONFIG = {
 
   /**
    * The default maximum time (in milliseconds) a worker isolate has to process
-   * its batch before the software circuit breaker trips and the isolate shuts down.
+   * its batch before the timeout trips and the isolate shuts down.
    * Can be overridden by the WORKER_TIMEOUT_MS environment variable.
    */
   get WORKER_TIMEOUT_MS() {
