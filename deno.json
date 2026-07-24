@@ -9,8 +9,7 @@
   },
   "imports": {
     "$shared/": "./supabase/functions/_shared/"
-  }
-
+  },
   "exclude": [
     ".claude/worktrees/"
   ]
