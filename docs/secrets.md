@@ -25,6 +25,18 @@ and what they do:
 | `HUBSPOT_ACCESS_TOKEN`        | Your HubSpot Private App token (`pat-na...`). Used to sync extracted data into your CRM.                          |
 | `HUBSPOT_DEFAULT_OWNER_ID`    | The numeric ID of the HubSpot user who should be assigned new Deals and Contacts by default.                      |
 
+These six are required for the pipeline to run. `.env.example` also carries a
+few non-secret entries:
+
+- `ENVIRONMENT` — optional; `development` (default) or `production`. In
+  development the worker rewrites local Storage URLs to `127.0.0.1`; set it to
+  `production` when deployed.
+- `WORKER_TIMEOUT_MS` — optional; the per-batch worker execution budget in
+  milliseconds (default `25000`).
+- `TEST_SUPABASE_SERVICE_ROLE_KEY` — integration tests only; the local stack's
+  service-role key (see [docs/testing.md](docs/testing.md)). Not a deployed
+  secret.
+
 ---
 
 ## 2. Local Development
@@ -55,6 +67,7 @@ supabase secrets set INTERNAL_WEBHOOK_SECRET="your_other_custom_string"
 supabase secrets set OPENAI_API_KEY="sk-..."
 supabase secrets set HUBSPOT_ACCESS_TOKEN="pat-..."
 supabase secrets set HUBSPOT_DEFAULT_OWNER_ID="12345678"
+supabase secrets set ENVIRONMENT="production"
 ```
 
 ### B. The Database Vault (`pg_net`)

@@ -147,6 +147,32 @@ downstream log collector or SIEM can ingest for indexing and recovery auditing.
 - Keep operational complexity low by relying on PostgreSQL and Supabase
   primitives instead of external messaging infrastructure.
 
+## Quickstart (local)
+
+Run the pipeline against a local Supabase stack. For a production deploy, see
+[docs/deployment.md](docs/deployment.md).
+
+**Prerequisites:** [Deno](https://deno.land/) ≥ 2.0,
+[Docker](https://www.docker.com/) (running), and the
+[Supabase CLI](https://supabase.com/docs/guides/cli).
+
+```bash
+# 1. Start the local stack (applies migrations + seed on first start).
+supabase start
+
+# 2. Capture the local service-role key for the integration tests. Copy
+#    SERVICE_ROLE_KEY (or SB_SECRET_KEY on newer CLIs) into
+#    supabase/functions/.env as TEST_SUPABASE_SERVICE_ROLE_KEY.
+supabase status -o env
+
+# 3. Run the tests.
+deno task test:unit          # offline, no stack required
+deno task test:integration   # exercises the worker against the local stack
+```
+
+What each tier covers is in
+[Local Development & Testing](#local-development--testing) below.
+
 ## Local Development & Testing
 
 The suite is split into two tiers:
@@ -157,7 +183,17 @@ The suite is split into two tiers:
   against a real local Supabase stack (Postgres + Storage), while external SaaS
   calls (OpenAI, HubSpot, Telegram) are intercepted via `globalThis.fetch`
   overrides to validate schema contracts, timeout routing, and poison-pill
-  rejection deterministically.
+  rejection deterministically. This tier needs the local stack running (see
+  Quickstart above) and no other `event-worker` being served.
 
 See [docs/testing.md](docs/testing.md) for setup instructions, prerequisites,
 and how CI runs both tiers.
+
+## Contributing & Security
+
+Bug reports and pull requests are welcome — see
+[CONTRIBUTING.md](CONTRIBUTING.md) for the project layout, the test/lint
+workflow, and coding standards.
+
+Found a security issue? Please don't open a public issue — see
+[SECURITY.md](SECURITY.md) for the private disclosure process.

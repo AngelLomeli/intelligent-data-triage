@@ -71,9 +71,10 @@ flushing the HTTP request, **the wake-up ping is silently lost**.
 
 Our `pg_cron` sweeper recovers from this (it will eventually pick up the
 orphaned `pending` row), but there is a gap of up to one sweep interval where a
-committed event simply sits invisible with no wake-up event ever dispatched. For
-a portfolio demo, this is fine. For a client's production revenue pipeline, a
-silent multi-minute black hole during infrastructure events is a real concern.
+committed event simply sits invisible with no wake-up event ever dispatched. In
+a low-volume or development context, this is fine. In a production revenue
+pipeline, a silent multi-minute black hole during infrastructure events is a
+real concern.
 
 > **Debezium impact:** CDC reads from the WAL, which _is_ crash-safe by
 > definition. If the database restarts, Debezium resumes from its last committed
@@ -177,8 +178,8 @@ sweeper + `Promise.allSettled` batch isolation forms a sound durable inbox.
 `pg_net` is used correctly as a _latency optimization_ on top of a polling-based
 consistency model.
 
-If this system ever needs to scale beyond ~200 events/second sustained, or if a
-client requires zero-event-loss SLA guarantees, the migration path is:
+If this system ever needs to scale beyond ~200 events/second sustained, or if
+zero-event-loss SLA guarantees are required, the migration path is:
 
 1. Drop all `pg_net` triggers
 2. Keep `pg_cron` as the sole dispatch mechanism (poll-only model), OR
