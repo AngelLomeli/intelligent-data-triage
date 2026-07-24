@@ -7,7 +7,7 @@ run — a different one nearly every time. Four different tests took a turn:
 `Processes Lead, Hits APIs, and Updates DB`,
 `HubSpot 409 Company Conflict
 Fallback`, `Idempotency Cache Bypass`,
-`Circuit Breaker Tripping`.
+`Execution Timeout Tripping`.
 
 Every failure had the same shape — whatever terminal state the test expected,
 the actual value was always `processing`:

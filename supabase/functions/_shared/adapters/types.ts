@@ -22,10 +22,13 @@ export interface SourceAdapter {
   authenticate(req: Request): boolean | Response;
 
   /**
-   * Parses the raw webhook into the generic NormalizedEvent format.
+   * Parses the already-read raw webhook body into the generic NormalizedEvent
+   * format. The ingestion boundary reads the body — enforcing the size cap —
+   * before calling this, so the adapter never touches the Request stream and the
+   * size limit holds regardless of whether a `Content-Length` header was sent.
    * Returns null if the event should be ignored (e.g. an edited message).
    */
-  normalizePayload(req: Request): Promise<NormalizedEvent | null>;
+  normalizePayload(rawBody: string): Promise<NormalizedEvent | null>;
 
   /**
    * Fetches media as a stream to be pushed to storage.

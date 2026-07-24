@@ -199,10 +199,15 @@ async function processAndEnrichEvent(
         // 'processing' and only the pg_cron stale sweep notices, minutes later,
         // with nothing in the logs to explain it. The sweep is still the
         // recovery mechanism -- this just makes sure the trail survives.
+        // Compare-and-set on 'processing': if the execution budget expired and
+        // the batch handler already flipped this row to a terminal state, this
+        // abandoned attempt must not overwrite it. The predicate matches zero
+        // rows in that case, so the write no-ops instead of clobbering.
         const { error: dlqWriteError } = await supabaseAdmin
           .from("inbox_events")
           .update({ sync_status: newSyncStatus, sync_error_log: syncError })
-          .eq("id", rowId);
+          .eq("id", rowId)
+          .eq("sync_status", "processing");
 
         if (dlqWriteError) {
           logger({
@@ -286,7 +291,11 @@ async function processAndEnrichEvent(
 
     // Final write gate: if the execution budget expired while this
     // continuation was still running, the batch handler owns the row's state
-    // now — writing here would overwrite it after the fact.
+    // now — writing here would overwrite it after the fact. The `signal.aborted`
+    // check catches the common case, but there is a window between the check and
+    // the write landing; the `sync_status = 'processing'` predicate below closes
+    // it deterministically — a row already moved to a terminal state no longer
+    // matches, so this write cannot clobber it.
     if (signal.aborted) return;
 
     const { error: updateError } = await supabaseAdmin
@@ -303,7 +312,8 @@ async function processAndEnrichEvent(
         attachment_url: attachmentUrl,
         sync_error_log: syncError,
       })
-      .eq("id", rowId);
+      .eq("id", rowId)
+      .eq("sync_status", "processing");
 
     if (updateError) throw updateError;
 
@@ -482,13 +492,19 @@ export default {
                   // that could fail without a trace -- the row would sit in
                   // 'processing' until the stale sweep reclaimed it, with only
                   // the line above to suggest anything had happened.
+                  // Compare-and-set on 'processing', matching the continuation's
+                  // own writes: whichever path moves the row out of 'processing'
+                  // first wins, and neither can clobber the other's terminal
+                  // state. In the timeout race this bars a just-completed
+                  // continuation write from being overwritten with 'failed'.
                   const { error: failureWriteError } = await supabaseAdmin
                     .from("inbox_events")
                     .update({
                       sync_status: "failed",
                       sync_error_log: syncError,
                     })
-                    .eq("id", dbEvent.id);
+                    .eq("id", dbEvent.id)
+                    .eq("sync_status", "processing");
 
                   if (failureWriteError) {
                     logger({

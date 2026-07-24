@@ -14,6 +14,44 @@ import { CONFIG } from "../_shared/config.ts";
 
 const MAX_PAYLOAD_SIZE_BYTES = 5 * 1024 * 1024;
 
+/** Thrown by readBodyCapped when the streamed body exceeds the byte cap. */
+class PayloadTooLargeError extends Error {}
+
+/**
+ * Read a request body into a string while enforcing a hard byte cap.
+ *
+ * The `Content-Length` check in the handler is a cheap fast-path that rejects a
+ * well-behaved oversized request without reading anything — but a chunked
+ * request (`Transfer-Encoding: chunked`) carries no `Content-Length`, so it
+ * would otherwise slip past and a plain `req.text()` would buffer the entire
+ * body, defeating the memory protection. Reading the stream chunk by chunk and
+ * aborting once the running total exceeds `maxBytes` bounds memory to about one
+ * chunk over the cap regardless of headers.
+ */
+async function readBodyCapped(req: Request, maxBytes: number): Promise<string> {
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      throw new PayloadTooLargeError();
+    }
+    chunks.push(value);
+  }
+  const body = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(body);
+}
+
 type AppConfig = {
   environment: string;
   telegramBotWebhookSecret: string;
@@ -155,19 +193,48 @@ export default {
       return authResult; // Short-circuit if rejected
     }
 
+    // Fast-path: reject a well-behaved oversized request by its declared size
+    // before reading any body.
     const contentLength = Number(req.headers.get("content-length") || 0);
     if (contentLength > MAX_PAYLOAD_SIZE_BYTES) {
       logger({
         level: "warn",
         service: "Ingest_Webhook",
-        message: "Payload rejected: Exceeded limit.",
+        message: "Payload rejected: Content-Length exceeded limit.",
       });
       return new Response(JSON.stringify({ error: "Payload too large" }), {
         status: 413,
       });
     }
 
-    const event = await sourceAdapter.normalizePayload(req);
+    // Enforce the cap on the actual bytes read, so a chunked body carrying no
+    // Content-Length cannot slip past the fast-path and exhaust memory.
+    let rawBody: string;
+    try {
+      rawBody = await readBodyCapped(req, MAX_PAYLOAD_SIZE_BYTES);
+    } catch (err: unknown) {
+      if (err instanceof PayloadTooLargeError) {
+        logger({
+          level: "warn",
+          service: "Ingest_Webhook",
+          message: "Payload rejected: streamed body exceeded limit.",
+        });
+        return new Response(JSON.stringify({ error: "Payload too large" }), {
+          status: 413,
+        });
+      }
+      logger({
+        level: "error",
+        service: "Ingest_Webhook",
+        message: "Failed to read request body.",
+        context: { error: err instanceof Error ? err.message : String(err) },
+      });
+      return new Response(JSON.stringify({ error: "Bad Request" }), {
+        status: 400,
+      });
+    }
+
+    const event = await sourceAdapter.normalizePayload(rawBody);
     if (!event) {
       return new Response(
         JSON.stringify({

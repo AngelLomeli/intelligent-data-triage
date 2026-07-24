@@ -71,10 +71,11 @@ deno task test:integration
 
 ### Outputs
 
-- **Ingestion Unit Tests (6):** Rejects unauthorized webhooks, rejects bloated
-  payloads, coerces 64-bit user/chat identifiers cleanly, ignores edited
-  messages gracefully, and correctly acknowledges unique constraint violations
-  (idempotency).
+- **Ingestion Unit Tests (7):** Rejects unauthorized webhooks, rejects bloated
+  payloads (by `Content-Length`, and by a streamed byte cap for a chunked body
+  that carries no `Content-Length`), coerces 64-bit user/chat identifiers
+  cleanly, ignores edited messages gracefully, and correctly acknowledges unique
+  constraint violations (idempotency).
 - **Telegram Adapter Unit Tests (4):** `fetchMediaStream` retries transient
   Telegram failures (429/5xx) and throws once backoff is exhausted so the row
   fails and the bounded retry redoes the transfer, while permanent refusals (an
@@ -112,4 +113,4 @@ deno task test:integration
   terminal state without touching the CRM, and reports the reason in the logs
   when the failure write itself is rejected and the row is left stranded.
 
-All 38 tests pass. Phase 1 is officially wrapped!
+All 39 tests pass. Phase 1 is officially wrapped!

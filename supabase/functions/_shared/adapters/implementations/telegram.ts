@@ -91,12 +91,11 @@ export class TelegramAdapter implements SourceAdapter {
     });
   }
 
-  async normalizePayload(req: Request): Promise<NormalizedEvent | null> {
+  async normalizePayload(rawBody: string): Promise<NormalizedEvent | null> {
     let payload: TelegramWebhookPayload;
 
     try {
-      const rawText = await req.text();
-      payload = JSONBigSafe.parse(rawText);
+      payload = JSONBigSafe.parse(rawBody);
     } catch (err: unknown) {
       const errorInstance = err instanceof Error
         ? err

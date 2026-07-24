@@ -43,8 +43,11 @@ payloads designed to crash the V8 runtime environment.
 
 The ingestion endpoint enforces strict boundaries before processing:
 
-- **Content-Length Limit:** Incoming payloads are strictly capped at 5MB.
-  Requests exceeding this size are rejected before memory allocation occurs.
+- **Payload Size Limit:** Incoming payloads are capped at 5 MB. A
+  `Content-Length` header over the limit is rejected immediately as a fast-path;
+  a request without one (e.g. `Transfer-Encoding: chunked`) is read through a
+  streaming byte counter that aborts once the cap is exceeded, so an oversized
+  body cannot be fully buffered into memory regardless of headers.
 - **64-bit ID Coercion:** Telegram relies on massive 64-bit integers for User
   and Chat IDs. To prevent silent data corruption (where standard JavaScript
   JSON parsers truncate large integers), the ingestion script utilizes

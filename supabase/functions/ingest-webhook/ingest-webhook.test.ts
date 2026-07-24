@@ -75,6 +75,51 @@ Deno.test("Ingest Router - Rejects Bloated Payloads", async (): Promise<void> =>
   }
 });
 
+Deno.test("Ingest Router - Rejects Oversized Chunked Body (no Content-Length)", async (): Promise<void> => {
+  const originalSecret = Deno.env.get("TELEGRAM_BOT_WEBHOOK_SECRET");
+  Deno.env.set("TELEGRAM_BOT_WEBHOOK_SECRET", "expected-test-secret");
+
+  // A streamed body carries no Content-Length, so it bypasses the fast-path
+  // header check and must be stopped by the streamed byte cap. Emit up to 7 x
+  // 1 MiB chunks (> 5 MiB); the cap should abort partway rather than buffer it.
+  const oneMiB = new Uint8Array(1024 * 1024);
+  let chunksSent = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (chunksSent >= 7) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(oneMiB);
+      chunksSent++;
+    },
+  });
+
+  // `duplex: "half"` is required for a streaming request body but is not in
+  // Deno's RequestInit type yet, so widen the type locally.
+  const init: RequestInit & { duplex: "half" } = {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-telegram-bot-api-secret-token": "expected-test-secret",
+    },
+    body,
+    duplex: "half",
+  };
+  const request = new Request("http://localhost/ingest-webhook", init);
+
+  try {
+    // Premise: a stream body has no Content-Length, so only the byte cap applies.
+    assertEquals(request.headers.get("content-length"), null);
+    const response = await AppRouter.fetch(request);
+    assertEquals(response.status, 413);
+  } finally {
+    if (originalSecret) {
+      Deno.env.set("TELEGRAM_BOT_WEBHOOK_SECRET", originalSecret);
+    } else Deno.env.delete("TELEGRAM_BOT_WEBHOOK_SECRET");
+  }
+});
+
 // --- Boundary 3: The Data Precision Perimeter (The BigInt Defense) ---
 Deno.test("Ingest Router - Safely Coerces 64-bit Identifiers", async (): Promise<void> => {
   const teardown = setupTestEnvironment(); // 1. Setup

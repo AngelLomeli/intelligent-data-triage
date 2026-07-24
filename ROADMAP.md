@@ -192,3 +192,33 @@ keeping their original prefixes, so existing assertions still hold. Pinned by
 `hubspot.test.ts` (offline, stubbed fetch), verified failing against the
 previous bare-message implementation. The general rule — failures must carry the
 status and body, not a generic label — is codified in `.agents/AGENTS.md`.
+
+### Resolved: the payload cap could be bypassed by a chunked body
+
+The 5 MB limit was enforced only against the `Content-Length` header. A request
+using `Transfer-Encoding: chunked` carries no `Content-Length`, so it slipped
+past the check and `normalizePayload`'s `req.text()` buffered the whole body,
+defeating the memory protection the cap exists to provide (post-auth and
+Telegram-only in practice, but the security doc's "rejected before memory
+allocation" claim was not actually true for a chunked body). The ingestion
+boundary now reads the body through `readBodyCapped`, which streams it chunk by
+chunk and aborts once the running total exceeds the cap; the `Content-Length`
+check stays as a fast-path. `normalizePayload` was changed to take the
+already-read body string rather than the `Request`, so the size policy lives at
+the boundary and the adapter never touches the stream. A unit test sends a 7 MiB
+streamed body with no `Content-Length` and asserts `413` (verified red against
+the header-only implementation, which returned `200`).
+
+### Resolved: final write gate had a TOCTOU window
+
+The worker's final write checked `signal.aborted` and then wrote, so a
+continuation that passed the check could still have its write land after the
+batch handler had already marked the row `failed` on timeout — clobbering the
+terminal state. All three worker row-state writes now compare-and-set on
+`.eq("sync_status", "processing")`, making terminal state write-once: whichever
+path first moves the row out of `processing` wins, and a stale write no-ops. The
+timing-based zombie-write guard becomes a deterministic DB-level guarantee, and
+the slow-worker-vs-cron case (a late write after the sweep requeued the row)
+resolves cleanly too. The rule is codified in `.agents/AGENTS.md`; the race is
+timing-dependent to trigger, so it rests on the existing zombie-write test plus
+the predicate being correct by construction.

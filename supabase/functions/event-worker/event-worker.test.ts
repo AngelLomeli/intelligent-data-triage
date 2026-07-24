@@ -301,9 +301,9 @@ Deno.test("Worker Router - Processes Lead, Hits APIs, and Updates DB", async ():
   }
 });
 
-Deno.test("Worker Router - Circuit Breaker Tripping", async (): Promise<void> => {
+Deno.test("Worker Router - Execution Timeout Tripping", async (): Promise<void> => {
   const { testDbClient, originalFetch, teardown } = setupWorkerEnvironment();
-  Deno.env.set("WORKER_TIMEOUT_MS", "50"); // Fast-forward circuit breaker
+  Deno.env.set("WORKER_TIMEOUT_MS", "50"); // Fast-forward the execution timeout
   let testRowId: string | null = null;
 
   globalThis.fetch = (
@@ -328,7 +328,7 @@ Deno.test("Worker Router - Circuit Breaker Tripping", async (): Promise<void> =>
     const { data: seedData, error: seedError } = await testDbClient
       .from("inbox_events")
       .insert({
-        source_actor_id: "breaker_test",
+        source_actor_id: "timeout_test",
         source_channel_id: "99999",
         source_message_id: "101",
         source_actor_name: "test_client",
@@ -374,7 +374,7 @@ Deno.test("Worker Router - Circuit Breaker Tripping", async (): Promise<void> =>
     assertEquals(finalRecord?.retry_count, 1);
 
     // Zombie-write guard: the hanging mock call resolves at 200ms, after the
-    // 50ms circuit breaker already marked the row failed. The abandoned
+    // 50ms execution timeout already marked the row failed. The abandoned
     // continuation must NOT write to the row when it finally settles —
     // before the AbortController fix it overwrote sync_error_log here.
     await new Promise((r) => setTimeout(r, 300));
@@ -434,7 +434,7 @@ Deno.test("Worker Router - Logs When the Failure Write Itself Fails", async (): 
       return originalFetch(input, init);
     }
 
-    // Hang past the 50ms budget so the circuit breaker trips.
+    // Hang past the 50ms budget so the execution timeout trips.
     return new Promise((r) => setTimeout(() => r(new Response()), 200));
   };
 

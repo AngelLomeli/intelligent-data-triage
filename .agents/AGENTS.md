@@ -58,6 +58,13 @@ logger({
   sweeps. `synced` means a destination record exists; `no_action` means the
   event was processed successfully but intentionally produced no destination
   record.
+- **Terminal writes are compare-and-set.** Any worker write that moves a row to
+  a terminal state must include `.eq("sync_status", "processing")`. The worker
+  runs in a warm isolate whose timed-out continuation can outlive its budget; a
+  bare `.eq("id", …)` update lets that abandoned attempt clobber the terminal
+  state the batch handler already wrote on timeout. The predicate makes terminal
+  state write-once — first writer out of `processing` wins, and a stale write
+  no-ops instead of racing.
 - **Dead-Letter Queue (DLQ) Amplification:** Never use `FOR EACH ROW` triggers
   to invoke `pg_net` webhook pings on status updates (e.g., `failed` ->
   `pending`). This creates a rate-limit amplification loop (DDoS effect) during
@@ -85,15 +92,3 @@ logger({
   (`openai.test.ts`, `telegram.test.ts`, `hubspot.test.ts`) that stubs
   `globalThis.fetch`. These are the drift detectors for an SDK major bump: run
   them against the new version before trusting it, and keep them green.
-
-## Deferred cleanups
-
-Tracked here so they survive between sessions:
-
-- **Finish the "circuit breaker" → "timeout" rename.** The prose (README) and
-  the `config.ts` and rule comments were corrected — `withTimeout` is a timeout
-  with cancellation, not a circuit breaker (no cross-call failure state). Still
-  outstanding: the integration test is named
-  `Worker Router - Circuit Breaker Tripping` with matching inline comments, and
-  `drafts/edge-runtime-race.md` refers to it by that name. Rename the test and
-  update the draft reference in a future pass.
