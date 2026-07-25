@@ -16,14 +16,14 @@ each secret needs to be stored depending on your environment.
 Below is a breakdown of the variables found in `supabase/functions/.env.example`
 and what they do:
 
-| Variable                      | Purpose                                                                                                           |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `TELEGRAM_BOT_TOKEN`          | Used by the worker to securely download media attachments from Telegram servers.                                  |
-| `TELEGRAM_BOT_WEBHOOK_SECRET` | A user-defined cryptographic secret. Used to verify that inbound webhooks securely originated from Telegram.      |
-| `INTERNAL_WEBHOOK_SECRET`     | A user-defined cryptographic secret. Used by the database (`pg_net`) to securely signal the worker edge function. |
-| `OPENAI_API_KEY`              | Your standard OpenAI API key (`sk-proj-...`). Required for the extraction engine.                                 |
-| `HUBSPOT_ACCESS_TOKEN`        | Your HubSpot Private App token (`pat-na...`). Used to sync extracted data into your CRM.                          |
-| `HUBSPOT_DEFAULT_OWNER_ID`    | The numeric ID of the HubSpot user who should be assigned new Deals and Contacts by default.                      |
+| Variable                      | Purpose                                                                                                                                                                      |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TELEGRAM_BOT_TOKEN`          | Used by the worker to securely download media attachments from Telegram servers. Don't have one? See [Creating Your Telegram Bot](deployment.md#1-create-your-telegram-bot). |
+| `TELEGRAM_BOT_WEBHOOK_SECRET` | A user-defined cryptographic secret. Used to verify that inbound webhooks securely originated from Telegram.                                                                 |
+| `INTERNAL_WEBHOOK_SECRET`     | A user-defined cryptographic secret. Used by the database (`pg_net`) to securely signal the worker edge function.                                                            |
+| `OPENAI_API_KEY`              | Your standard OpenAI API key (`sk-proj-...`). Required for the extraction engine.                                                                                            |
+| `HUBSPOT_ACCESS_TOKEN`        | Your HubSpot Private App token (`pat-na...`). Used to sync extracted data into your CRM.                                                                                     |
+| `HUBSPOT_DEFAULT_OWNER_ID`    | The numeric ID of the HubSpot user who should be assigned new Deals and Contacts by default.                                                                                 |
 
 These six are required for the pipeline to run. `.env.example` also carries a
 few non-secret entries:

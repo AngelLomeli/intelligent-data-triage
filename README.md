@@ -175,6 +175,11 @@ What each tier covers is in
 
 ## Local Development & Testing
 
+> **IDE Support:** We highly recommend installing the
+> [Deno IDE extension](https://marketplace.visualstudio.com/items?itemName=denoland.vscode-deno)
+> (e.g., in VS Code) for a smooth development experience with Deno and `jsr:`
+> specifiers.
+
 The suite is split into two tiers:
 
 - **Unit tests** (`deno task test:unit`) run fully offline and cover the

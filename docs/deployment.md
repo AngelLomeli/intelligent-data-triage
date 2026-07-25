@@ -13,11 +13,51 @@ Functions.
 - A [Supabase](https://supabase.com/) account and a new, empty project.
 - The [Supabase CLI](https://supabase.com/docs/guides/cli) installed locally.
 - [Deno](https://deno.land/) (≥ 2.0) installed locally.
-- API keys for OpenAI, HubSpot, and a Telegram Bot token.
+- API keys for third-party services:
+  - **HubSpot**: Create a Private App in your HubSpot portal to obtain an access
+    token. Ensure you grant the `crm.objects.contacts.write`,
+    `crm.objects.deals.write`, and `crm.objects.tickets.write` scopes.
+  - **OpenAI**: Generate a secret key from the
+    [OpenAI platform dashboard](https://platform.openai.com/api-keys).
+  - **Telegram**: A Telegram bot token — see Step 1 below if you don't have one
+    yet.
 
 ---
 
-## 1. Link Your Project & Push the Database
+## 1. Create Your Telegram Bot
+
+If you already have a bot token, skip to Step 2.
+
+1. In Telegram, open a chat with [@BotFather](https://t.me/BotFather) — the
+   official bot-creation account (verified with a blue checkmark; there are
+   impersonators, so confirm you're talking to the real one).
+2. Send `/newbot`. BotFather will ask for:
+   - A **display name** — shown to users, changeable later.
+   - A **username** — must end in `bot` (e.g. `my_project_bot`). This cannot be
+     changed later, so pick carefully.
+3. BotFather replies with an API token shaped like
+   `123456789:REDACTED_PASTE_YOUR_OWN_TOKEN_HERE`. This is your
+   `TELEGRAM_BOT_TOKEN` — save it now; you'll set it as a secret in Step 4 (see
+   also [docs/secrets.md](secrets.md)).
+
+   **Treat this token as a password.** Anyone who has it can control the bot.
+   Never commit it, paste it into a group chat, or check it into git — see Step
+   4 for how it's injected as a runtime secret instead.
+
+### If the bot will run in a group, not just DMs
+
+By default, a new bot only receives messages that start with a slash command or
+`@mention` it directly — it can't see the rest of a group's conversation. If
+you're pointing this at a community/group chat rather than 1:1 DMs, disable that
+restriction:
+
+1. In BotFather, send `/setprivacy`, select your bot, choose **Disable**.
+2. Remove the bot from the group and re-add it. Telegram only applies a
+   privacy-mode change on re-join, not retroactively to an existing membership.
+
+---
+
+## 2. Link Your Project & Push the Database
 
 First, connect your local CLI to your remote Supabase project and apply the
 database schema.
@@ -35,7 +75,7 @@ supabase db push
 
 ---
 
-## 2. Configure HubSpot Custom Properties
+## 3. Configure HubSpot Custom Properties
 
 The pipeline extracts specific metadata (like Project Type, Urgency, and
 Telegram identifiers) and maps them to custom properties in HubSpot. **If these
@@ -58,7 +98,7 @@ contact creation.
 
 ---
 
-## 3. Set Production Secrets
+## 4. Set Production Secrets
 
 The architecture relies on environment variables for external APIs and the
 Supabase Vault for internal `pg_net` webhooks.
@@ -121,7 +161,7 @@ is otherwise only visible in the Postgres logs.
 
 ---
 
-## 4. Deploy Edge Functions
+## 5. Deploy Edge Functions
 
 Deploy both the ingestion endpoint and the background worker to the edge:
 
@@ -138,7 +178,7 @@ from the Vault._
 
 ---
 
-## 5. Connect Telegram
+## 6. Connect Telegram
 
 Configure the Telegram webhook endpoint. Execute the following `curl` command to
 register your deployed `ingest-webhook` function with the Telegram API, passing
@@ -148,6 +188,17 @@ the secret token you defined earlier.
 curl -F "url=https://<your-project-ref>.supabase.co/functions/v1/ingest-webhook" \
      -F "secret_token=your_custom_webhook_secret" \
      https://api.telegram.org/bot<your_bot_token>/setWebhook
+```
+
+Or use the bundled helper script, which wraps the same call —
+`scripts/setup-webhook.sh`. It also works against a local dev tunnel (ngrok,
+pinggy, Cloudflare Tunnel, etc.) if you're testing against `supabase start`
+instead of a deployed project:
+
+```bash
+TELEGRAM_BOT_TOKEN="your_bot_token" \
+TELEGRAM_BOT_WEBHOOK_SECRET="your_custom_webhook_secret" \
+  ./scripts/setup-webhook.sh https://<your-project-ref>.supabase.co
 ```
 
 ### Verification
