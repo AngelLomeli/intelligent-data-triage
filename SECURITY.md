@@ -9,13 +9,11 @@ posture, and signed-URL lifetime), see [docs/security.md](docs/security.md).
 
 IDTP is a reference implementation, currently at its Phase 1 release. Security
 fixes land on the `main` branch; there is no back-porting to older tags. If you
-run a fork or a pinned tag (e.g. `phase1_alpha`), rebase onto `main` to pick up
-fixes.
+run a fork or a pinned commit, rebase onto `main` to pick up fixes.
 
-| Version        | Supported               |
-| -------------- | ----------------------- |
-| `main`         | Yes                     |
-| `phase1_alpha` | No — rebase onto `main` |
+| Version | Supported |
+| ------- | --------- |
+| `main`  | Yes       |
 
 ## Reporting a vulnerability
 

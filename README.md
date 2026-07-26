@@ -29,12 +29,11 @@ and crash recovery.
 
 Rather than introducing a dedicated message broker, IDTP stores every inbound
 webhook as a durable inbox record in PostgreSQL. Each record progresses through
-a state machine (pending → processing → synced, failed, ignored, or no_action —
-the last for events processed successfully that intentionally produce no
-destination record, such as general inquiries). Records remain durable in the
-inbox throughout their lifecycle. Failed and stale `processing` records are
-periodically reclaimed by the recovery loop, providing broker-like retry
-semantics while keeping the architecture entirely database-native.
+a state machine (pending → processing → synced, failed, ignored, or no_action
+(for incoming mesages)). Records remain durable in the inbox throughout their
+lifecycle. Failed and stale `processing` records are periodically reclaimed by
+the recovery loop, providing broker-like retry semantics while keeping the
+architecture entirely database-native.
 
 ```text
   Telegram
@@ -61,20 +60,18 @@ Durable Inbox (Postgres)
                       └──────► reprocess failed/stale rows
 ```
 
-Here is how this **Database-Native Inbox Processing** works in practice:
-
 1. **Secure Ingestion (`ingest-webhook`):** A message arrives, is validated, and
    immediately saved to the database. The webhook caller (Telegram) is released
    in milliseconds so it doesn't hang.
-2. **The Asynchronous Wake-Up (`pg_net`):** Once safely saved, the database
-   fires a lightweight background ping to signal the background worker.
+2. **The Asynchronous Wake-Up (`pg_net`):** Once saved, the database fires a
+   lightweight background ping to signal the background worker.
 3. **Atomic Checkout (`claim_pending_events`):** The isolated `event-worker`
    receives the signal and atomically claims a batch of rows
    (`FOR UPDATE SKIP LOCKED`), ensuring concurrent workers cannot process the
    same lead.
-4. **AI Extraction & CRM Routing:** The worker safely stores any media
-   attachments, uses OpenAI to extract the core business request, and routes the
-   structured data cleanly into HubSpot CRM.
+4. **AI Extraction & CRM Routing:** The worker stores any media attachments,
+   uses OpenAI to extract the core business request, and routes the structured
+   data into HubSpot CRM.
 
 ### Why this architecture?
 
@@ -103,8 +100,7 @@ documented in [docs/pgnet_vs_cdc.md](docs/pgnet_vs_cdc.md) and the plan in
 ## Resiliency & High-Traffic Concurrency Control
 
 The processing pipeline is designed to remain responsive under burst traffic
-while preventing duplicate processing and safely recovering from transient
-failures:
+while preventing duplicate processing and recovering from transient failures:
 
 - **Jittered Exponential Backoff:** Downstream network calls (HubSpot/OpenAI) go
   through `fetchWithRetry`, which absorbs transient rate limits (HTTP 429) and
@@ -175,10 +171,9 @@ What each tier covers is in
 
 ## Local Development & Testing
 
-> **IDE Support:** We highly recommend installing the
+> **IDE Support:** Install the
 > [Deno IDE extension](https://marketplace.visualstudio.com/items?itemName=denoland.vscode-deno)
-> (e.g., in VS Code) for a smooth development experience with Deno and `jsr:`
-> specifiers.
+> (e.g., in VS Code) for `jsr:` specifier resolution.
 
 The suite is split into two tiers:
 

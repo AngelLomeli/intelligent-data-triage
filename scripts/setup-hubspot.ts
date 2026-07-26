@@ -116,7 +116,7 @@ const TICKET_PROPERTIES: HubSpotProperty[] = [
 async function ensureProperty(
   objectType: "contacts" | "deals" | "tickets",
   property: HubSpotProperty,
-) {
+): Promise<boolean> {
   console.log(`Checking ${objectType} property: ${property.name}...`);
 
   const headers = {
@@ -136,7 +136,7 @@ async function ensureProperty(
     console.log(
       `✅ Property ${property.name} already exists for ${objectType}.`,
     );
-    return;
+    return true;
   }
 
   if (getResponse.status === 404) {
@@ -151,37 +151,53 @@ async function ensureProperty(
       console.log(
         `✅ Successfully created property ${property.name} for ${objectType}.`,
       );
-    } else {
-      const errorText = await createResponse.text();
-      console.error(
-        `❌ Failed to create property ${property.name}: ${errorText}`,
-      );
+      return true;
     }
-  } else {
-    const errorText = await getResponse.text();
-    console.error(`❌ Error checking property ${property.name}: ${errorText}`);
+    const errorText = await createResponse.text();
+    console.error(
+      `❌ Failed to create property ${property.name}: ${errorText}`,
+    );
+    return false;
   }
+
+  const errorText = await getResponse.text();
+  console.error(`❌ Error checking property ${property.name}: ${errorText}`);
+  return false;
 }
 
-async function main() {
+// The runtime adapter depends on every property this script provisions; a
+// silent partial provision surfaces later as a per-event VALIDATION_ERROR,
+// so any failure must produce a non-zero exit.
+async function main(): Promise<number> {
   console.log("Starting HubSpot Custom Property Provisioning...");
+  let failures = 0;
 
   console.log("\n--- Contact Properties ---");
   for (const prop of CONTACT_PROPERTIES) {
-    await ensureProperty("contacts", prop);
+    if (!(await ensureProperty("contacts", prop))) failures++;
   }
 
   console.log("\n--- Deal Properties ---");
   for (const prop of DEAL_PROPERTIES) {
-    await ensureProperty("deals", prop);
+    if (!(await ensureProperty("deals", prop))) failures++;
   }
 
   console.log("\n--- Ticket Properties ---");
   for (const prop of TICKET_PROPERTIES) {
-    await ensureProperty("tickets", prop);
+    if (!(await ensureProperty("tickets", prop))) failures++;
   }
 
+  if (failures > 0) {
+    console.error(`\nProvisioning finished with ${failures} failure(s).`);
+    return 1;
+  }
   console.log("\nProvisioning complete!");
+  return 0;
 }
 
-main();
+main().then((code) => {
+  if (code !== 0) Deno.exit(code);
+}).catch((err) => {
+  console.error(`Provisioning crashed: ${err}`);
+  Deno.exit(1);
+});

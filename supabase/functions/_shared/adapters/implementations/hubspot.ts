@@ -68,13 +68,57 @@ type DealPayload = {
   }>;
 };
 
-type HubSpotRequestContext = {
-  headers: {
-    Authorization: string;
-    "Content-Type": string;
-  };
-  baseUrl: string;
-};
+type AssociationList = Array<{
+  to: { id: string };
+  types: Array<{
+    associationCategory: "HUBSPOT_DEFINED";
+    associationTypeId: number;
+  }>;
+}>;
+
+function buildSourceDescription(
+  event: NormalizedEvent,
+  extraction: LeadExtraction,
+  attachmentUrl?: string,
+): string {
+  let description = `
+*Source Context:*
+User: @${event.source_actor_name} (ID: ${event.source_actor_id})
+---
+Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
+    `.trim();
+
+  if (attachmentUrl) {
+    description += `\n\nAttachment: [View in Supabase](${attachmentUrl})`;
+  }
+  return description;
+}
+
+function buildAssociations(
+  contactId: string,
+  companyId: string | null,
+  contactTypeId: number,
+  companyTypeId: number,
+): AssociationList {
+  const associations: AssociationList = [{
+    to: { id: contactId },
+    types: [{
+      associationCategory: "HUBSPOT_DEFINED",
+      associationTypeId: contactTypeId,
+    }],
+  }];
+
+  if (companyId) {
+    associations.push({
+      to: { id: companyId },
+      types: [{
+        associationCategory: "HUBSPOT_DEFINED",
+        associationTypeId: companyTypeId,
+      }],
+    });
+  }
+  return associations;
+}
 
 async function parseJsonResponse<T>(response: Response): Promise<T> {
   const text = await response.text();
@@ -311,6 +355,10 @@ export class HubSpotAdapter implements DestinationAdapter<LeadExtraction> {
         contactProperties.company = extraction.extracted_entities.company_name;
       }
 
+      // Create POSTs must not be retried: a create that succeeds server-side
+      // but fails on the response would be re-sent and duplicate the record.
+      // Recovery comes from the row-level retry, whose pre-create search
+      // (findExistingBySourceMessage / the 409 fallback) dedupes.
       const result = await executeWithConflictResolution(
         () =>
           fetchWithRetry(`${this.baseUrl}/contacts`, {
@@ -318,7 +366,7 @@ export class HubSpotAdapter implements DestinationAdapter<LeadExtraction> {
             headers: this.headers,
             body: JSON.stringify({ properties: contactProperties }),
             signal,
-          }),
+          }, 0),
         () =>
           fetchWithRetry(`${this.baseUrl}/contacts/search`, {
             method: "POST",
@@ -393,6 +441,7 @@ export class HubSpotAdapter implements DestinationAdapter<LeadExtraction> {
       });
     }
 
+    // No retries on the create POST — see ensureContact.
     const result = await executeWithConflictResolution(
       () =>
         fetchWithRetry(`${this.baseUrl}/companies`, {
@@ -400,7 +449,7 @@ export class HubSpotAdapter implements DestinationAdapter<LeadExtraction> {
           headers: this.headers,
           body: JSON.stringify({ properties: { name: extractedCompany } }),
           signal,
-        }),
+        }, 0),
       () =>
         fetchWithRetry(`${this.baseUrl}/companies/search`, {
           method: "POST",
@@ -504,17 +553,11 @@ export class HubSpotAdapter implements DestinationAdapter<LeadExtraction> {
       ? extraction.extracted_entities.technical_tags.join(", ")
       : "None specified";
 
-    let enrichedDescription = `
-*Source Context:*
-User: @${event.source_actor_name} (ID: ${event.source_actor_id})
----
-Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
-    `.trim();
-
-    if (attachmentUrl) {
-      enrichedDescription +=
-        `\n\nAttachment: [View securely in Supabase](${attachmentUrl})`;
-    }
+    const enrichedDescription = buildSourceDescription(
+      event,
+      extraction,
+      attachmentUrl,
+    );
 
     const dealName = extraction.extracted_entities.company_name
       ? `Inbound Lead: ${extraction.extracted_entities.company_name}`
@@ -525,20 +568,7 @@ Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
         ? extraction.extracted_entities.estimated_budget.toString()
         : undefined;
 
-    const associations: DealPayload["associations"] = [{
-      to: { id: contactId },
-      types: [{ associationCategory: "HUBSPOT_DEFINED", associationTypeId: 3 }],
-    }];
-
-    if (companyId) {
-      associations.push({
-        to: { id: companyId },
-        types: [{
-          associationCategory: "HUBSPOT_DEFINED",
-          associationTypeId: 5,
-        }],
-      });
-    }
+    const associations = buildAssociations(contactId, companyId, 3, 5);
 
     const payload: DealPayload = {
       properties: {
@@ -566,12 +596,13 @@ Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
       associations,
     };
 
+    // No retries on the create POST — see ensureContact.
     const response = await fetchWithRetry(`${this.baseUrl}/deals`, {
       method: "POST",
       headers: this.headers,
       body: JSON.stringify(payload),
       signal,
-    });
+    }, 0);
 
     if (!response.ok) {
       throw new Error(
@@ -605,17 +636,11 @@ Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
       return existingTicketId;
     }
 
-    let enrichedDescription = `
-*Source Context:*
-User: @${event.source_actor_name} (ID: ${event.source_actor_id})
----
-Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
-    `.trim();
-
-    if (attachmentUrl) {
-      enrichedDescription +=
-        `\n\nAttachment: [View securely in Supabase](${attachmentUrl})`;
-    }
+    const enrichedDescription = buildSourceDescription(
+      event,
+      extraction,
+      attachmentUrl,
+    );
 
     const subject = extraction.extracted_entities.company_name
       ? `Support Request: ${extraction.extracted_entities.company_name}`
@@ -625,23 +650,7 @@ Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
     if (extraction.urgency === "high") ticketPriority = "HIGH";
     else if (extraction.urgency === "medium") ticketPriority = "MEDIUM";
 
-    const associations: TicketPayload["associations"] = [{
-      to: { id: contactId },
-      types: [{
-        associationCategory: "HUBSPOT_DEFINED",
-        associationTypeId: 16,
-      }],
-    }];
-
-    if (companyId) {
-      associations.push({
-        to: { id: companyId },
-        types: [{
-          associationCategory: "HUBSPOT_DEFINED",
-          associationTypeId: 26,
-        }],
-      });
-    }
+    const associations = buildAssociations(contactId, companyId, 16, 26);
 
     const payload: TicketPayload = {
       properties: {
@@ -657,12 +666,13 @@ Pain Point: ${extraction.lead_pain_point ?? "Not specified"}
       associations,
     };
 
+    // No retries on the create POST — see ensureContact.
     const response = await fetchWithRetry(`${this.baseUrl}/tickets`, {
       method: "POST",
       headers: this.headers,
       body: JSON.stringify(payload),
       signal,
-    });
+    }, 0);
 
     if (!response.ok) {
       throw new Error(

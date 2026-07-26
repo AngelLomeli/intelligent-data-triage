@@ -86,7 +86,9 @@ logger({
   `functions/deno.json` must update **both** — a root-only update leaves
   production pinned to the old version while the tests pass on the new one.
   Verify with `deno info <entrypoint>` that the intended version is actually in
-  the module graph, not just present in the lock.
+  the module graph, not just present in the lock. Note `@supabase/functions-js`
+  pulls in `openai@4.104.0` transitively (type-only, unused at runtime); the
+  adapter's `openai@6` (6.45.0) is the version actually in the module graph.
 - **External SDK contracts get an offline unit test.** Each adapter pins the
   exact third-party surface it depends on with a `*.test.ts` beside it
   (`openai.test.ts`, `telegram.test.ts`, `hubspot.test.ts`) that stubs

@@ -109,7 +109,6 @@ Deno.test("Ingest Router - Rejects Oversized Chunked Body (no Content-Length)", 
   const request = new Request("http://localhost/ingest-webhook", init);
 
   try {
-    // Premise: a stream body has no Content-Length, so only the byte cap applies.
     assertEquals(request.headers.get("content-length"), null);
     const response = await AppRouter.fetch(request);
     assertEquals(response.status, 413);
@@ -122,7 +121,7 @@ Deno.test("Ingest Router - Rejects Oversized Chunked Body (no Content-Length)", 
 
 // --- Boundary 3: The Data Precision Perimeter (The BigInt Defense) ---
 Deno.test("Ingest Router - Safely Coerces 64-bit Identifiers", async (): Promise<void> => {
-  const teardown = setupTestEnvironment(); // 1. Setup
+  const teardown = setupTestEnvironment();
 
   const massiveId = "9007199254740999";
   const rawPayload =
@@ -176,7 +175,7 @@ Deno.test("Ingest Router - Safely Coerces 64-bit Identifiers", async (): Promise
 });
 
 Deno.test("Ingest Router - Correctly parses 32-bit IDs", async (): Promise<void> => {
-  const teardown = setupTestEnvironment(); // 1. Use the unified setup!
+  const teardown = setupTestEnvironment();
 
   const tinyId = "93";
   const rawPayload =
@@ -225,7 +224,7 @@ Deno.test("Ingest Router - Correctly parses 32-bit IDs", async (): Promise<void>
     assertEquals(interceptedInsertPayload!.source_actor_id, tinyId);
   } finally {
     globalThis.fetch = originalFetch;
-    teardown(); // 2. Guarantee the environment is scrubbed clean
+    teardown();
   }
 });
 
@@ -276,7 +275,6 @@ Deno.test("Ingest Router - Idempotency (Unique Constraint)", async (): Promise<v
       : input.url;
 
     if (url.includes("/rest/v1/inbox_events")) {
-      // Simulate Postgres unique constraint violation
       return Promise.resolve(
         new Response(
           JSON.stringify({

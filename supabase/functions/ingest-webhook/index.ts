@@ -53,7 +53,6 @@ async function readBodyCapped(req: Request, maxBytes: number): Promise<string> {
 }
 
 type AppConfig = {
-  environment: string;
   telegramBotWebhookSecret: string;
   telegramBotToken: string;
   supabaseUrl: string;
@@ -62,7 +61,6 @@ type AppConfig = {
 
 function getConfig(): AppConfig {
   return {
-    environment: Deno.env.get("ENVIRONMENT") ?? "development",
     telegramBotWebhookSecret: Deno.env.get("TELEGRAM_BOT_WEBHOOK_SECRET") ?? "",
     telegramBotToken: Deno.env.get("TELEGRAM_BOT_TOKEN") ?? "",
     supabaseUrl: Deno.env.get("SUPABASE_URL") ?? "",
@@ -112,13 +110,18 @@ async function insertEvent(
         );
       }
 
-      const errorInstance = error instanceof Error
-        ? error
-        : new Error("Unknown database insert error");
+      // PostgREST reports errors as plain objects, not Error instances; read
+      // .message off the object so the actual Postgres failure is what lands
+      // in the logs.
+      const errorMessage =
+        typeof error === "object" && error !== null && "message" in error &&
+          typeof error.message === "string"
+          ? error.message
+          : "Unknown database insert error";
       logger({
         level: "error",
         service: "Ingest_Database",
-        message: errorInstance.message,
+        message: errorMessage,
         context: { error },
       });
       return new Response(
@@ -173,6 +176,10 @@ async function insertEvent(
 
 export default {
   async fetch(req: Request) {
+    if (req.method !== "POST") {
+      return new Response(null, { status: 405 });
+    }
+
     logger({
       level: "info",
       service: "Ingest_Webhook",
@@ -182,7 +189,6 @@ export default {
     const config = getConfig();
 
     // Static Dependency Injection
-    // In a future multi-tenant or multi-source setup, this could be resolved dynamically based on the URL path.
     const sourceAdapter = new TelegramAdapter(
       config.telegramBotWebhookSecret,
       config.telegramBotToken,
@@ -190,7 +196,7 @@ export default {
 
     const authResult = sourceAdapter.authenticate(req);
     if (authResult instanceof Response) {
-      return authResult; // Short-circuit if rejected
+      return authResult;
     }
 
     // Fast-path: reject a well-behaved oversized request by its declared size
@@ -234,7 +240,23 @@ export default {
       });
     }
 
-    const event = await sourceAdapter.normalizePayload(rawBody);
+    // Every other boundary in this handler is wrapped; an adapter throw here
+    // would otherwise become an unhandled 500 and put Telegram into a
+    // redelivery loop for a payload that can never succeed.
+    let event: NormalizedEvent | null;
+    try {
+      event = await sourceAdapter.normalizePayload(rawBody);
+    } catch (err: unknown) {
+      logger({
+        level: "error",
+        service: "Ingest_Webhook",
+        message: "Payload normalization threw unexpectedly.",
+        context: { error: err instanceof Error ? err.message : String(err) },
+      });
+      return new Response(JSON.stringify({ error: "Bad Request" }), {
+        status: 400,
+      });
+    }
     if (!event) {
       return new Response(
         JSON.stringify({

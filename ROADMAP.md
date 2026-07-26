@@ -18,8 +18,8 @@ exactly the feature list of [pgmq](https://supabase.com/docs/guides/queues/pgmq)
 A planned release migrates dispatch internals to pgmq while keeping
 `inbox_events` as the system of record — the idempotency constraint, audit
 trail, and extraction cache stay exactly where they are, because pgmq is a
-queue, not a ledger. The current implementation is preserved under the
-`phase1_alpha` tag as the from-primitives reference.
+queue, not a ledger. The current implementation is preserved in `main`'s history
+as the from-primitives reference.
 
 ## Pluggable intelligence layer
 
@@ -35,7 +35,9 @@ Deno edge runtime; the adapter's surface (`responses.create`, `output_text`,
 surface offline and passed identically against v5 and v6, which is how the
 upgrade was verified to be non-breaking. Both lockfiles (root and
 `supabase/functions/`) were updated; see the two-lockfile note in
-`.agents/AGENTS.md`.
+`.agents/AGENTS.md`. Note `@supabase/functions-js` pulls in `openai@4.104.0`
+transitively (type-only, unused at runtime) — the adapter's `openai@6` (6.45.0)
+is the version actually in the module graph; confirm with `deno info`.
 
 ## Hardening backlog
 
@@ -46,6 +48,17 @@ The original backlog is fully resolved: constant-time webhook-secret comparison
 synthesizes a real `Response` on network-layer errors, and the unused
 `@supabase/server` import mapping was removed. New rough edges should be tracked
 here as they are found.
+
+### Open: no rate limit on the uncredentialed Telegram→OpenAI path
+
+Telegram webhook auth (the shared secret token) proves a request came from
+Telegram, not that a given sender is authorized to spend OpenAI budget. The only
+cost bound today is per-call input truncation — there is no per-sender rate
+limit and no global daily extraction budget, so an open bot facing a public
+group is one enthusiastic (or malicious) sender away from an unbounded OpenAI
+bill. Pre-GA, add per-sender rate limiting and a global daily extraction cap; if
+the bot isn't meant to be open, an allowlist of permitted Telegram chat IDs is
+the stronger fix.
 
 ### Resolved: `withTimeout` double-executed PostgREST builders
 
@@ -70,12 +83,12 @@ The integration tier seeds rows that fire the real `on_event_inserted` trigger,
 and the `pg_net` wake-up ping carries no row IDs — so any worker reachable on
 the local stack answered it and claimed the batch via `claim_pending_events`,
 racing the in-process worker under test. Running `supabase functions serve`
-(`deno task start`) alongside the suite was enough to trigger it: 3 of 10 runs
-failed, versus 0 of 15 with nothing served. The rival worker runs unmocked
-against the real `supabase/functions/.env`, so stolen rows cost real OpenAI
-extractions and would have written real CRM records had the local HubSpot token
-authenticated. The symptom — a row left in `processing` — misdirects toward
-`SKIP LOCKED` or `withTimeout` rather than the environment.
+(`cd supabase/functions && deno task start`) alongside the suite was enough to
+trigger it: 3 of 10 runs failed, versus 0 of 15 with nothing served. The rival
+worker runs unmocked against the real `supabase/functions/.env`, so stolen rows
+cost real OpenAI extractions and would have written real CRM records had the
+local HubSpot token authenticated. The symptom — a row left in `processing` —
+misdirects toward `SKIP LOCKED` or `withTimeout` rather than the environment.
 `event-worker.test.ts` now probes the worker URL at module load and refuses to
 run unless Kong returns 503 (no edge-runtime upstream); 401, 500, and 502 all
 indicate a live worker. Note this is detection, not isolation: the structural
@@ -172,9 +185,7 @@ surfaced it.) Adding the same `compilerOptions.types` entry to
 `functions/deno.json`, with the path relative to that file
 (`./_shared/globals.d.ts`), makes both configs type-check clean. Runtime is
 unaffected — `types` only supplies ambient declarations for the checker, and the
-edge runtime provides `EdgeRuntime` regardless. Note CI does not yet run
-`deno check` under either config, so this guards against regression only once
-such a step is added.
+edge runtime provides `EdgeRuntime` regardless.
 
 ### Resolved: HubSpot failures recorded no status or body
 

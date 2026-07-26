@@ -164,5 +164,4 @@ questions:
 2. **Does the client accumulate internal state (tokens, connections, headers)?**
    If yes, don't cache, or implement time-aware invalidation.
 
-If both answers are "no," caching is not just safe — it's the recommended
-practice for keeping edge function latency as low as possible.
+If both answers are "no," caching is safe.

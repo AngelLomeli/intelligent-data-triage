@@ -27,6 +27,13 @@ jobs:
       - name: Run Linter
         run: deno lint
 
+      # Both configs: the root one governs ingest-webhook/_shared resolution,
+      # the nested one governs the actual edge deploy.
+      - name: Type Check
+        run: |
+          deno check --config deno.json supabase/functions/ingest-webhook supabase/functions/_shared
+          deno check --config supabase/functions/deno.json supabase/functions/ingest-webhook supabase/functions/event-worker supabase/functions/_shared
+
       # Unit tests are fully offline and require no environment file.
       - name: Run Unit Tests
         run: deno task test:unit
@@ -45,10 +52,12 @@ jobs:
         with:
           deno-version: v2.x
 
+      # Pinned so the -x service-exclusion names below stay valid; bump
+      # deliberately alongside docs/testing.md.
       - name: Setup Supabase CLI
         uses: supabase/setup-cli@v1
         with:
-          version: latest
+          version: 2.109.0
 
       # Starts local Postgres/PostgREST/Storage and applies migrations + seed.
       # Studio and other services the tests don't touch are excluded for speed.
@@ -65,7 +74,7 @@ jobs:
             supabase status -o env >&2
             exit 1
           fi
-          echo "TEST_SUPABASE_SERVICE_ROLE_KEY=$KEY" > supabase/functions/.env
+          echo "TEST_SUPABASE_SERVICE_ROLE_KEY=$KEY" > supabase/functions/.env.test
 
       - name: Run Integration Tests
         run: deno task test:integration

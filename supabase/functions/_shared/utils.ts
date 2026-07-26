@@ -87,6 +87,14 @@ export async function withTimeout<T>(
   }
 }
 
+/**
+ * Strips the query string and masks Telegram-style `/bot<token>` path
+ * segments so a credential embedded in a URL can never reach the logs.
+ */
+export function redactUrl(url: string): string {
+  return url.split("?")[0].replace(/\/bot[^/]+/g, "/bot<redacted>");
+}
+
 export async function fetchWithRetry(
   url: string,
   options?: RequestInit,
@@ -120,21 +128,27 @@ export async function fetchWithRetry(
     }
 
     attempt++;
-    // Exponential backoff: 1000ms, 2000ms, 4000ms
     const baseDelay = 1000 * Math.pow(2, attempt - 1);
-    // Jitter: 0 to 1000ms
     const jitter = Math.random() * 1000;
     const delay = baseDelay + jitter;
 
     logger({
       level: "warn",
       service: "Shared_Utils",
-      message: `HTTP ${response.status} from ${
-        url.split("?")[0]
-      }. Retrying in ${
+      message: `HTTP ${response.status} from ${redactUrl(url)}. Retrying in ${
         Math.round(delay)
       }ms... (Attempt ${attempt}/${maxRetries})`,
     });
-    await new Promise((resolve) => setTimeout(resolve, delay));
+    // The backoff sleep must be cancellable: once the caller's AbortController
+    // fires, sleeping on retries would silently eat the timeout budget the
+    // abort exists to protect.
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, delay);
+      options?.signal?.addEventListener("abort", () => {
+        clearTimeout(timer);
+        resolve();
+      }, { once: true });
+    });
+    if (options?.signal?.aborted) return response;
   }
 }

@@ -26,6 +26,32 @@ export type LeadExtraction = {
   };
 };
 
+const TRIAGE_CATEGORIES = [
+  "sales_lead",
+  "support_request",
+  "general_inquiry",
+  "spam_or_noise",
+] as const;
+const URGENCIES = ["low", "medium", "high"] as const;
+
+/**
+ * Runtime guard for LeadExtraction. The cached copy in `extracted_entities`
+ * is an untyped JSONB column: a row written by an older code path (or edited
+ * during an incident) must not drive CRM writes on the strength of a cast.
+ */
+export function isLeadExtraction(value: unknown): value is LeadExtraction {
+  if (typeof value !== "object" || value === null) return false;
+  const v = value as Record<string, unknown>;
+  const entities = v.extracted_entities;
+  return (
+    TRIAGE_CATEGORIES.includes(v.triage_category as never) &&
+    URGENCIES.includes(v.urgency as never) &&
+    typeof v.confidence_score === "number" &&
+    typeof entities === "object" && entities !== null &&
+    Array.isArray((entities as Record<string, unknown>).technical_tags)
+  );
+}
+
 export class OpenAIAdapter implements CognitiveAdapter<LeadExtraction> {
   private apiKey: string;
 

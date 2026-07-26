@@ -44,6 +44,8 @@ CI runs these, so run them before you push:
 ```bash
 deno fmt          # format in place (deno fmt --check to verify without writing)
 deno lint
+deno check --config deno.json supabase/functions/ingest-webhook supabase/functions/_shared
+deno check --config supabase/functions/deno.json supabase/functions/ingest-webhook supabase/functions/event-worker supabase/functions/_shared
 ```
 
 ## Enable the secret guard
@@ -72,7 +74,10 @@ There are two `deno.lock` files: the root one governs the test tasks, and
 `supabase/functions/deno.lock` governs `supabase functions serve` and the edge
 deploy. A dependency change in `supabase/functions/deno.json` must update
 **both** — a root-only update leaves production pinned to the old version while
-the tests pass on the new one. See the "Two lockfiles" note in
+the tests pass on the new one. Note `@supabase/functions-js` pulls in
+`openai@4.104.0` transitively (type-only, unused at runtime); the adapter's
+`openai@6` (6.45.0) is the version actually in the module graph — confirm with
+`deno info`. See the "Two lockfiles" note in
 [.agents/AGENTS.md](.agents/AGENTS.md) §4.
 
 ## Pull requests

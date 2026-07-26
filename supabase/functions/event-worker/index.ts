@@ -12,6 +12,7 @@ import { CONFIG } from "../_shared/config.ts";
 
 import { TelegramAdapter } from "../_shared/adapters/implementations/telegram.ts";
 import {
+  isLeadExtraction,
   type LeadExtraction,
   OpenAIAdapter,
 } from "../_shared/adapters/implementations/openai.ts";
@@ -38,7 +39,7 @@ const SIGNED_URL_TTL_SECONDS = 31536000; // 1 year
  * matches this constant; any mismatch triggers a fresh extraction. Bump this
  * whenever the LeadExtraction shape changes so stale caches are invalidated.
  */
-export const EXTRACTION_SCHEMA_VERSION = "1.0";
+const EXTRACTION_SCHEMA_VERSION = "1.0";
 
 type AppConfig = {
   environment: string;
@@ -83,9 +84,9 @@ function getConfig(): AppConfig {
  *   produces no destination record (general inquiries).
  * - "synced": a destination record will be created (deal/ticket).
  */
-export type EventSyncState = "synced" | "ignored" | "no_action";
+type EventSyncState = "synced" | "ignored" | "no_action";
 
-export function evaluateEventSyncState(
+function evaluateEventSyncState(
   extraction: LeadExtraction,
 ): EventSyncState {
   if (
@@ -111,7 +112,11 @@ async function processMedia(
   const stream = await source.fetchMediaStream(mediaRef, signal);
   if (!stream) return null;
 
-  const storagePath = `${rowId}/${mediaRef}`;
+  // mediaRef is source-controlled input; sanitize it so a hostile value
+  // (e.g. containing `../`) cannot address a key outside this row's prefix
+  // in the upsert-enabled bucket.
+  const storagePath = `${rowId}/${mediaRef.replace(/[^A-Za-z0-9_.-]/g, "_")}`;
+  if (signal?.aborted) return null;
   const { error: uploadError } = await supabaseAdmin
     .storage
     .from("event_attachments")
@@ -122,6 +127,7 @@ async function processMedia(
     });
 
   if (uploadError) throw uploadError;
+  if (signal?.aborted) return null;
 
   const { data: signedUrlData, error: signedUrlError } = await supabaseAdmin
     .storage
@@ -161,15 +167,21 @@ async function processAndEnrichEvent(
 
     let extraction: LeadExtraction;
 
+    // A matching schema_version alone is not proof of shape: the column is
+    // writable JSONB, so validate before letting a cached copy drive CRM
+    // writes. A failed check is treated as a cache miss, not an error.
     const cached = meta.extractedEntities;
-    if (cached && cached.schema_version === EXTRACTION_SCHEMA_VERSION) {
+    if (
+      cached && cached.schema_version === EXTRACTION_SCHEMA_VERSION &&
+      isLeadExtraction(cached)
+    ) {
       logger({
         level: "info",
         service: "Event_Worker",
         message:
           `Utilizing cached extraction (v${EXTRACTION_SCHEMA_VERSION}) for row ${rowId}.`,
       });
-      extraction = cached as unknown as LeadExtraction;
+      extraction = cached;
     } else {
       try {
         extraction = await cognitive.extract(event.raw_payload, signal);
@@ -315,7 +327,16 @@ async function processAndEnrichEvent(
       .eq("id", rowId)
       .eq("sync_status", "processing");
 
-    if (updateError) throw updateError;
+    // PostgREST reports errors as plain objects, not Error instances, so
+    // throwing it raw would collapse to "Unknown background worker error"
+    // downstream and lose the actual Postgres message.
+    if (updateError) {
+      throw new Error(
+        `Final update failed: ${
+          updateError.message ?? JSON.stringify(updateError)
+        }`,
+      );
+    }
 
     logger({
       level: "info",
@@ -344,6 +365,10 @@ async function processAndEnrichEvent(
 
 export default {
   async fetch(req: Request) {
+    if (req.method !== "POST") {
+      return new Response(null, { status: 405 });
+    }
+
     const config = getConfig();
 
     if (!config.internalWebhookSecret) {
@@ -362,7 +387,7 @@ export default {
       });
     }
 
-    let payload: Record<string, unknown>;
+    let payload: unknown;
     try {
       payload = await req.json();
     } catch (_err) {
@@ -371,14 +396,37 @@ export default {
       });
     }
 
-    if (payload?.type !== "WAKE_UP") {
+    if (
+      typeof payload !== "object" || payload === null ||
+      (payload as Record<string, unknown>).type !== "WAKE_UP"
+    ) {
       return new Response(
         JSON.stringify({ message: "Ignored non-wakeup event" }),
         { status: 200 },
       );
     }
 
-    if (!config.supabaseUrl || !config.supabaseServiceRoleKey) {
+    // Fail loudly on a misconfigured deploy: an empty adapter credential
+    // would otherwise surface as per-row vendor 401s, silently burning each
+    // row's bounded retry budget instead of stopping the batch up front.
+    // TELEGRAM_BOT_TOKEN is deliberately absent: without it the worker still
+    // syncs events, just without attachments (see fetchMediaStream).
+    const missingVars = (
+      [
+        ["SUPABASE_URL", config.supabaseUrl],
+        ["SUPABASE_SERVICE_ROLE_KEY", config.supabaseServiceRoleKey],
+        ["OPENAI_API_KEY", config.openAiApiKey],
+        ["HUBSPOT_ACCESS_TOKEN", config.hubspotAccessToken],
+        ["HUBSPOT_DEFAULT_OWNER_ID", config.hubspotDefaultOwnerId],
+      ] as const
+    ).filter(([, value]) => !value).map(([name]) => name);
+    if (missingVars.length > 0) {
+      logger({
+        level: "error",
+        service: "Worker_Lifecycle",
+        message: "Refusing to process batch: missing environment variables.",
+        context: { missingVars },
+      });
       return new Response(JSON.stringify({ error: "Internal Server Error" }), {
         status: 500,
       });
@@ -424,7 +472,7 @@ export default {
                 `Claimed ${events.length} events. Beginning batch processing.`,
             });
 
-            await Promise.allSettled(
+            const settled = await Promise.allSettled(
               events.map(async (dbEvent: Tables<"inbox_events">) => {
                 const event: NormalizedEvent = {
                   source_actor_id: dbEvent.source_actor_id,
@@ -436,10 +484,15 @@ export default {
                   source_media_ref: dbEvent.source_media_ref,
                 };
 
+                // The Json column can legitimately hold a string, array, or
+                // scalar; only a plain object is a candidate cache entry.
+                const rawEntities = dbEvent.extracted_entities;
                 const meta: EventMeta = {
-                  extractedEntities: dbEvent.extracted_entities as
-                    | Record<string, unknown>
-                    | null,
+                  extractedEntities:
+                    typeof rawEntities === "object" && rawEntities !== null &&
+                      !Array.isArray(rawEntities)
+                      ? rawEntities as Record<string, unknown>
+                      : null,
                   attachmentUrl: dbEvent.attachment_url,
                 };
 
@@ -522,6 +575,21 @@ export default {
                 }
               }),
             );
+            // Each callback catches its own failures, but the failure write
+            // inside that catch can itself reject — and that rejection would
+            // otherwise vanish without a log line.
+            for (const [i, result] of settled.entries()) {
+              if (result.status === "rejected") {
+                logger({
+                  level: "error",
+                  service: "Worker_Lifecycle",
+                  message: `Event handler for row ${
+                    events[i].id
+                  } rejected outside its own error handling.`,
+                  context: { reason: String(result.reason) },
+                });
+              }
+            }
           } catch (criticalError) {
             logger({
               level: "error",

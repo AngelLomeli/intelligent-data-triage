@@ -1,7 +1,4 @@
-# Phase 1 Final Walkthrough: Intelligent Data Triage Platform (IDTP)
-
-Phase 1 has been successfully completed, tested, refactored, and finalized. All
-core architectural components are passing verification tests.
+# Architecture Change Log: Phase 1
 
 > **Naming note:** Phase 1 began with Telegram-specific naming
 > (`telegram-ingest`, `telegram-worker`, `telegram_leads`). The generalization
@@ -62,7 +59,7 @@ core architectural components are passing verification tests.
 ## Verification & Testing Results
 
 The suite is split into offline unit tests and stack-backed integration tests
-(see [docs/testing.md](docs/testing.md)):
+(see [testing.md](testing.md)):
 
 ```bash
 deno task test:unit
@@ -71,46 +68,46 @@ deno task test:integration
 
 ### Outputs
 
-- **Ingestion Unit Tests (7):** Rejects unauthorized webhooks, rejects bloated
+- **Ingestion Unit Tests:** Rejects unauthorized webhooks, rejects bloated
   payloads (by `Content-Length`, and by a streamed byte cap for a chunked body
   that carries no `Content-Length`), coerces 64-bit user/chat identifiers
   cleanly, ignores edited messages gracefully, and correctly acknowledges unique
   constraint violations (idempotency).
-- **Telegram Adapter Unit Tests (4):** `fetchMediaStream` retries transient
-  Telegram failures (429/5xx) and throws once backoff is exhausted so the row
-  fails and the bounded retry redoes the transfer, while permanent refusals (an
+- **Telegram Adapter Unit Tests:** `fetchMediaStream` retries transient Telegram
+  failures (429/5xx) and throws once backoff is exhausted so the row fails and
+  the bounded retry redoes the transfer, while permanent refusals (an
   `ok: false` payload such as the 20 MB `getFile` ceiling) return null so the
   event still syncs without its attachment.
-- **OpenAI Adapter Unit Tests (5):** Pin the exact SDK surface the adapter
-  depends on — `responses.create`, the `output_text` accessor, and
+- **OpenAI Adapter Unit Tests:** Pin the exact SDK surface the adapter depends
+  on — `responses.create`, the `output_text` accessor, and
   `OpenAI.APIError.code` — so a future SDK bump that changes any of it fails
   offline here rather than in production: output_text is parsed into a
   `LeadExtraction`, empty output throws, both ignorable error codes
   (`content_policy_violation`, `context_length_exceeded`) map to `IGNORE_EVENT`,
   and any other API error propagates as a real failure.
-- **HubSpot Adapter Unit Tests (2):** A failed create surfaces the HTTP status
-  and HubSpot's own error body (the `message`/`category` naming the offending
+- **HubSpot Adapter Unit Tests:** A failed create surfaces the HTTP status and
+  HubSpot's own error body (the `message`/`category` naming the offending
   property) in the thrown error, so it lands in `sync_error_log` as something an
   operator can act on; a non-JSON error body falls back to status plus raw text.
-- **Shared Utility Unit Tests (2):** Pin `withTimeout`'s subscribe-exactly-once
+- **Shared Utility Unit Tests:** Pin `withTimeout`'s subscribe-exactly-once
   contract with counting thenables, covering both the resolved and timed-out
   paths (PostgREST builders are bare thenables that re-issue their request on
   every subscription).
-- **Worker Integration Tests (19):** Locks pending events, claims them
-  oldest-first (FIFO, so no row is starved under a sustained backlog), hits
-  OpenAI structured extraction, performs Contact/Company checks in HubSpot,
-  creates deals, handles cache bypasses, safely enforces execution timeouts (and
-  verifies a timed-out attempt's abandoned work cannot write row state after the
-  fact), routes support requests to the tickets API, handles HubSpot 409
-  conflict resolutions (TOCTOU), successfully processes media attachments into
-  Supabase Storage, ignores terminal states on replay, respects the retry
-  ceiling, counts every processing attempt at claim time (bounding persistent
-  failures at 5 attempts while reusing cached extractions), marks media-transfer
-  failures as `failed` and recovers them on the next bounded attempt,
-  immediately discards low-confidence LLM extractions, reuses an existing
-  HubSpot Deal on retry instead of creating a duplicate (destination dedupe by
-  source message), and lands processed general inquiries in the `no_action`
-  terminal state without touching the CRM, and reports the reason in the logs
-  when the failure write itself is rejected and the row is left stranded.
+- **Worker Integration Tests:** Locks pending events, claims them oldest-first
+  (FIFO, so no row is starved under a sustained backlog), hits OpenAI structured
+  extraction, performs Contact/Company checks in HubSpot, creates deals, handles
+  cache bypasses, safely enforces execution timeouts (and verifies a timed-out
+  attempt's abandoned work cannot write row state after the fact), routes
+  support requests to the tickets API, handles HubSpot 409 conflict resolutions
+  (TOCTOU), successfully processes media attachments into Supabase Storage,
+  ignores terminal states on replay, respects the retry ceiling, counts every
+  processing attempt at claim time (bounding persistent failures at 5 attempts
+  while reusing cached extractions), marks media-transfer failures as `failed`
+  and recovers them on the next bounded attempt, immediately discards
+  low-confidence LLM extractions, reuses an existing HubSpot Deal on retry
+  instead of creating a duplicate (destination dedupe by source message), and
+  lands processed general inquiries in the `no_action` terminal state without
+  touching the CRM, and reports the reason in the logs when the failure write
+  itself is rejected and the row is left stranded.
 
-All 39 tests pass. Phase 1 is officially wrapped!
+For current test counts and how to run each tier, see [testing.md](testing.md).

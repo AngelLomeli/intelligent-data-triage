@@ -320,7 +320,6 @@ Deno.test("Worker Router - Execution Timeout Tripping", async (): Promise<void> 
       return originalFetch(input, init);
     }
 
-    // Simulate a hanging API call that takes longer than WORKER_TIMEOUT_MS
     return new Promise((r) => setTimeout(() => r(new Response()), 200));
   };
 
@@ -595,7 +594,6 @@ Deno.test("Worker Router - Poison Pill Routing", async (): Promise<void> => {
     }
 
     if (url.includes("api.openai.com")) {
-      // Mock an OpenAI content policy violation
       return Promise.resolve(
         new Response(
           JSON.stringify({

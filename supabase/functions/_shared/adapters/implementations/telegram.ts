@@ -117,7 +117,6 @@ export class TelegramAdapter implements SourceAdapter {
       !message ||
       (!message.text && !message.caption && !message.photo && !message.document)
     ) {
-      // Ignore edited messages or unsupported types
       return null;
     }
 
@@ -140,21 +139,39 @@ export class TelegramAdapter implements SourceAdapter {
     const source_channel_id = message.chat!.id.toString();
     const source_message_id = message.message_id.toString();
 
+    // The parse result is untyped at runtime, so content fields get the same
+    // treatment as the identity fields above: check, don't assert. Wrong-typed
+    // content degrades to empty/absent rather than corrupting the row.
+    const text = typeof message.text === "string" ? message.text : "";
+    const caption = typeof message.caption === "string" ? message.caption : "";
+    const username = typeof message.from!.username === "string"
+      ? message.from!.username
+      : "";
     const nativeName = [message.from!.first_name, message.from!.last_name]
-      .filter(Boolean).join(" ");
-    const source_actor_name = message.from!.username ?? nativeName ??
+      .filter((part): part is string =>
+        typeof part === "string" && part.length > 0
+      ).join(" ");
+    // `??` was wrong twice here: `nativeName` is always a string, so the
+    // unknown-user fallback was unreachable, and an empty username/name slid
+    // through. `||` treats empty as absent.
+    const source_actor_name = username || nativeName ||
       `unknown_user_${source_actor_id}`;
 
     let source_media_ref: string | null = null;
-    if (message.photo && message.photo.length > 0) {
-      source_media_ref = message.photo[message.photo.length - 1].file_id;
-    } else if (message.document) {
+    if (Array.isArray(message.photo) && message.photo.length > 0) {
+      const lastPhoto = message.photo[message.photo.length - 1];
+      if (typeof lastPhoto?.file_id === "string") {
+        source_media_ref = lastPhoto.file_id;
+      }
+    } else if (
+      message.document && typeof message.document.file_id === "string"
+    ) {
       source_media_ref = message.document.file_id;
     }
 
-    let raw_payload = message.text || message.caption || "";
+    let raw_payload = text || caption;
     if (source_media_ref) {
-      if (message.document?.file_name) {
+      if (typeof message.document?.file_name === "string") {
         raw_payload =
           `[MEDIA ATTACHED: ${message.document.file_name}] ${raw_payload}`
             .trim();
@@ -187,8 +204,12 @@ export class TelegramAdapter implements SourceAdapter {
       return null;
     }
 
+    // mediaRef originates in the webhook payload; encode it so a crafted
+    // value cannot inject extra query parameters into a token-bearing URL.
     const getFileRes = await fetchWithRetry(
-      `https://api.telegram.org/bot${this.botToken}/getFile?file_id=${mediaRef}`,
+      `https://api.telegram.org/bot${this.botToken}/getFile?file_id=${
+        encodeURIComponent(mediaRef)
+      }`,
       { signal },
     );
 
@@ -207,9 +228,15 @@ export class TelegramAdapter implements SourceAdapter {
       return null;
     }
 
-    const getFileData = await getFileRes.json();
+    const getFileData: {
+      ok?: boolean;
+      result?: { file_path?: unknown };
+      description?: unknown;
+    } = await getFileRes.json();
 
-    if (!getFileData.ok || !getFileData.result?.file_path) {
+    if (
+      !getFileData.ok || typeof getFileData.result?.file_path !== "string"
+    ) {
       // Reached only for permanent API-level refusals; transient ones are
       // 429/5xx and were handled above.
       logger({

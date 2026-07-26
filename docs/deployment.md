@@ -81,8 +81,7 @@ The pipeline extracts specific metadata (like Project Type, Urgency, and
 Telegram identifiers) and maps them to custom properties in HubSpot. **If these
 properties do not exist in your HubSpot portal, the synchronization will fail.**
 
-We have provided an automated script to provision these properties via the
-HubSpot API.
+Provision them with:
 
 1. Ensure your `.env` file (or terminal environment) contains your
    `HUBSPOT_ACCESS_TOKEN`.
@@ -92,9 +91,8 @@ HubSpot API.
 deno run -A scripts/setup-hubspot.ts
 ```
 
-This script is idempotent and will safely skip properties that already exist. It
-configures `telegram_user_id` as a unique identifier to prevent duplicate
-contact creation.
+This script is idempotent and skips properties that already exist. It configures
+`telegram_user_id` as a unique identifier to prevent duplicate contact creation.
 
 ---
 
@@ -170,8 +168,12 @@ supabase functions deploy ingest-webhook --no-verify-jwt
 supabase functions deploy event-worker --no-verify-jwt
 ```
 
-_Note: `ingest-webhook` requires the `--no-verify-jwt` flag because Telegram
-cannot natively sign payloads with a Supabase JWT. It authenticates using the
+_Note: JWT verification for both functions is disabled at the source of truth —
+`verify_jwt = false` under `[functions.ingest-webhook]` and
+`[functions.event-worker]` in `supabase/config.toml`. The `--no-verify-jwt` flag
+above is belt-and-braces for older CLI versions that don't read that setting.
+`ingest-webhook` can't rely on Supabase JWTs because Telegram cannot natively
+sign payloads with one; it authenticates using the
 `X-Telegram-Bot-Api-Secret-Token` header instead. `event-worker` likewise
 authenticates via the `X-Internal-Webhook-Secret` header injected by `pg_net`
 from the Vault._

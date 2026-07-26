@@ -59,7 +59,7 @@ from Kafka.
 
 ---
 
-## The Honest Assessment: Three Real Problems
+## Three Problems
 
 ### 1. `pg_net` Has At-Most-Once Delivery
 
@@ -137,8 +137,8 @@ application layer.
 ## What Is NOT an Antipattern
 
 Despite the above, the **`claim_pending_events` RPC pattern itself is
-excellent** and would survive a migration to CDC completely intact. Look at the
-worker's fetch handler:
+excellent** and would survive a migration to CDC completely intact. The worker's
+fetch handler:
 
 ```typescript
 const { data: events, error: claimError } = await supabaseAdmin

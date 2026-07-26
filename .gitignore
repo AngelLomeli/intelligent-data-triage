@@ -1,5 +1,11 @@
 .vscode/
 .aider*
-supabase/functions/.env
+.claude/
+/SESSION_CONTEXT.md
+
+# Environment files: never commit any .env variant, only the example.
+**/.env
+**/.env.*
+!**/.env.example
 
 .DS_Store
