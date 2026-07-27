@@ -1,10 +1,3 @@
--- IDTP baseline schema.
---
--- Consolidates the five incremental migrations that preceded the public
--- release into a single setup script. Applying this file to an empty database
--- produces the same schema, privileges, cron job, and storage bucket as
--- applying those five in order.
-
 create extension if not exists moddatetime with schema extensions;
 create extension if not exists pg_net with schema extensions;
 create extension if not exists pg_cron;
