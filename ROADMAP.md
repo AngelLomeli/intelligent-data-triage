@@ -105,17 +105,17 @@ fallback also coupled environments — any database carrying this schema pinged
 port 54321 on the Docker host regardless of whose worker was there, which is
 what made a second local stack leak into a dev environment.
 
-`20260722183755_harden_worker_dispatch_config.sql` removes both fallbacks: a
-missing or blank secret now raises a warning naming it and skips dispatch.
-Crucially it does not raise an exception — the function runs inside the
-`on_event_inserted` trigger, so raising would roll back the ingest and drop the
-event, which is worse than the stall it would report. (The first draft of the
-fix did exactly that: `missing || 'event_worker_url'` resolved to
-`anyarray || anyarray` and aborted the insert with "malformed array literal",
-caught by testing the misconfigured path rather than only the happy one.)
-`public.worker_dispatch_config()` gives operators a presence check for the
-deploy guide, and `supabase/seed.sql` now provisions both secrets so local
-development is explicitly configured rather than relying on a fallback.
+`invoke_worker_webhook()` no longer carries either fallback: a missing or blank
+secret now raises a warning naming it and skips dispatch. Crucially it does not
+raise an exception — the function runs inside the `on_event_inserted` trigger,
+so raising would roll back the ingest and drop the event, which is worse than
+the stall it would report. (The first draft of the fix did exactly that:
+`missing || 'event_worker_url'` resolved to `anyarray || anyarray` and aborted
+the insert with "malformed array literal", caught by testing the misconfigured
+path rather than only the happy one.) `public.worker_dispatch_config()` gives
+operators a presence check for the deploy guide, and `supabase/seed.sql` now
+provisions both secrets so local development is explicitly configured rather
+than relying on a fallback.
 
 ### Resolved: failure writes discarded their own errors
 
@@ -156,10 +156,10 @@ implementation.
 The claim CTE selected `pending` rows with no `ORDER BY`, leaving Postgres free
 to return them in heap order. Under a sustained backlog that is no fairness
 guarantee — a row can sit unclaimed indefinitely while newer rows are drained
-ahead of it. `20260723000429_claim_pending_events_fifo.sql` adds
-`order by created_at` so the claim is oldest-first (and because a retried row
-keeps its original `created_at`, a requeued failure is prioritized over fresh
-arrivals rather than starved by them), backed by a partial index
+ahead of it. `claim_pending_events` therefore applies `order by created_at` so
+the claim is oldest-first (and because a retried row keeps its original
+`created_at`, a requeued failure is prioritized over fresh arrivals rather than
+starved by them), backed by a partial index
 `idx_events_pending_created_at on (created_at) where sync_status = 'pending'` so
 the ordered scan doesn't sort the whole backlog on every claim — confirmed via
 `EXPLAIN` (an ordered index scan with no `Sort` node). The `ORDER BY` decides
