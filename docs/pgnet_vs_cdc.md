@@ -8,7 +8,7 @@
 > **Status note:** This analysis was written against the original Phase 1
 > design, which included a `FOR EACH ROW` update trigger on requeue. The
 > remediation described in the Verdict has since been implemented: the current
-> migration (`20260625013518_setup_telegram_hubspot_triage.sql`) has no update
+> migration (`20260726184032_setup_intelligent_data_triage.sql`) has no update
 > trigger, and the `pg_cron` sweeper calls `invoke_worker_webhook()` exactly
 > once per swept batch. The analysis is preserved because the reasoning is the
 > point.
