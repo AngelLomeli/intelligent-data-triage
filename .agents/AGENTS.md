@@ -94,3 +94,26 @@ logger({
   (`openai.test.ts`, `telegram.test.ts`, `hubspot.test.ts`) that stubs
   `globalThis.fetch`. These are the drift detectors for an SDK major bump: run
   them against the new version before trusting it, and keep them green.
+
+## 5. Version Control Workflow
+
+- **Branch-first on `main`.** When starting any change while on `main`, create a
+  feature branch _before_ the first edit. `main` does not take direct commits;
+  work lands through a pull request. This is not a style preference — a ruleset
+  on the default branch enforces it with an empty bypass list, so a direct push
+  is rejected rather than merely discouraged, and discovering that after the
+  work is done means moving commits off `main` by hand.
+- **Land via squash-merge.** Squash is the only merge method the ruleset allows,
+  and the branch history is required to be linear. Write the squash commit
+  message for the reader of `git log`, not as a concatenation of the branch's
+  work-in-progress subjects.
+- **Both CI checks are required, on purpose.** `Lint, Format, and Unit Tests`
+  and `Integration Tests (local Supabase stack)` are both required status
+  checks. The integration job declares `needs: lint-and-unit`, so a lint failure
+  _skips_ integration — and GitHub counts a skipped required check as passing.
+  Requiring only the integration check would let lint failures through.
+- **Never rewrite published history.** Rewriting `main` was a legitimate tool
+  while the repository was unpublished and had no downstream consumers; once it
+  is public that becomes a hard no. Force pushes to the default branch are
+  already blocked by the ruleset, so anything pushed gets corrected by a
+  follow-up commit rather than an amended or re-chained one.
