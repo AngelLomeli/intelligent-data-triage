@@ -3,6 +3,13 @@
  *
  * Run with:
  * deno run --allow-net --allow-env scripts/setup-hubspot.ts
+ *
+ * Writes property *definitions*, so it needs the schema scopes
+ * (crm.schemas.contacts.write, crm.schemas.deals.write) rather than the
+ * crm.objects.* scopes the worker runs on — granting only the latter fails
+ * every create with MISSING_SCOPES. Tickets are the exception: they have no
+ * granular scopes at all, and the single `tickets` scope covers both their
+ * records and their properties. See docs/deployment.md#hubspot-scopes.
  */
 
 const HUBSPOT_ACCESS_TOKEN = Deno.env.get("HUBSPOT_ACCESS_TOKEN");

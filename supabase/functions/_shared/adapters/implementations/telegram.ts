@@ -95,8 +95,16 @@ export class TelegramAdapter implements SourceAdapter {
   // contract stays async so an adapter needing I/O to normalize can implement it.
   // deno-lint-ignore require-await
   async normalizePayload(rawBody: string): Promise<NormalizedEvent | null> {
-    let payload: TelegramWebhookPayload;
+    if (!rawBody) {
+      logger({
+        level: "info",
+        service: "TelegramAdapter",
+        message: "Empty request encountered. Ignore.",
+      });
+      return null;
+    }
 
+    let payload: TelegramWebhookPayload;
     try {
       payload = JSONBigSafe.parse(rawBody);
     } catch (err: unknown) {

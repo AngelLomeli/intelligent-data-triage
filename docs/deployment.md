@@ -14,13 +14,46 @@ Functions.
 - The [Supabase CLI](https://supabase.com/docs/guides/cli) installed locally.
 - [Deno](https://deno.land/) (≥ 2.0) installed locally.
 - API keys for third-party services:
-  - **HubSpot**: Create a Private App in your HubSpot portal to obtain an access
-    token. Ensure you grant the `crm.objects.contacts.write`,
-    `crm.objects.deals.write`, and `crm.objects.tickets.write` scopes.
+  - **HubSpot**: Create a Private App (or a Service Key) in your HubSpot portal
+    to obtain an access token, and grant the scopes listed under
+    [HubSpot scopes](#hubspot-scopes) below. Two families are needed: the worker
+    writes CRM _records_, while `scripts/setup-hubspot.ts` writes CRM _property
+    definitions_.
   - **OpenAI**: Generate a secret key from the
     [OpenAI platform dashboard](https://platform.openai.com/api-keys).
   - **Telegram**: A Telegram bot token — see Step 1 below if you don't have one
     yet.
+
+### HubSpot scopes
+
+Grant all of the following. The scope names are identical whether the token
+comes from a Private App or from a Service Key.
+
+| Scope                                   | Needed by                                     |
+| --------------------------------------- | --------------------------------------------- |
+| `crm.objects.contacts.read` / `.write`  | worker — search/create contacts               |
+| `crm.objects.companies.read` / `.write` | worker — search/create companies              |
+| `crm.objects.deals.read` / `.write`     | worker — search/create deals                  |
+| `crm.schemas.contacts.read` / `.write`  | `scripts/setup-hubspot.ts`                    |
+| `crm.schemas.deals.read` / `.write`     | `scripts/setup-hubspot.ts`                    |
+| `tickets`                               | both — ticket records _and_ ticket properties |
+
+Two things routinely go wrong here:
+
+- **Object scopes and schema scopes are not the same permission.**
+  `crm.objects.deals.write` lets the worker create a _deal_; it does not let
+  `setup-hubspot.ts` define the custom deal _properties_ that deal is populated
+  with. That needs `crm.schemas.deals.write`. Granting only the object scopes
+  provisions nothing and fails with `MISSING_SCOPES`.
+- **Tickets have no granular scopes.** There is no `crm.objects.tickets.write`
+  or `crm.schemas.tickets.write` — the single `tickets` scope covers both ticket
+  records and ticket property definitions. Without it, reads fail with
+  `requires one of [tickets-read, tickets-access]` before any write is even
+  attempted.
+
+A token is also capped by the permissions of the user who created it, so
+property creation additionally requires that user to be a Super Admin, or to
+have **Edit property settings** enabled under Settings → Users & Teams.
 
 ---
 
@@ -123,10 +156,13 @@ variables)._
 The `pg_net` extension uses the Supabase Vault to securely store the URL and
 token required to ping the worker function.
 
-1. Go to your Supabase Dashboard -> **Settings** -> **API**. Note your **Project
-   URL**.
-2. Go to the **SQL Editor** in the dashboard and execute the following to store
-   the secrets in the Vault. The token value **must match** the
+_(Note: You do not need to deploy the functions before this step; we are simply
+storing the expected URL string in the database. Functions are deployed in Step
+5.)_
+
+1. Go to the **SQL Editor** in the Supabase Dashboard and execute the following
+   to store the secrets in the Vault. Replace `<your-project-ref>` with the
+   project reference you used in Step 2. The token value **must match** the
    `INTERNAL_WEBHOOK_SECRET` you set as an Edge Function secret above —
    otherwise the worker will reject the database's wake-up pings and the
    pipeline will stall silently:
@@ -145,13 +181,13 @@ select vault.create_secret(
 );
 ```
 
-3. Verify both landed before moving on:
+2. Verify both landed before moving on:
 
 ```sql
 select * from public.worker_dispatch_config();
 ```
 
-Both rows must report `configured = t`. If either is missing or blank,
+Both rows must report `configured=true`. If either is missing or blank,
 `invoke_worker_webhook()` logs a warning and skips dispatch rather than guessing
 at a URL — the worker is never signaled, and rows sit in `pending` until this is
 corrected. This check is the cheapest way to catch a typo'd secret name, which
