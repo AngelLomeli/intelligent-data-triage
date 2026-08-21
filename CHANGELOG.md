@@ -19,8 +19,8 @@ and this project adheres to
   of claiming a single batch and returning.
 - `docs/operations.md` — runbook for reading pipeline health, triaging dead
   letters, and diagnosing a stalled queue.
-- `recovery.test.ts` — nine integration tests covering the drain loop and the
-  SQL recovery lifecycle, the first coverage of that layer.
+- `recovery.test.ts` — ten integration tests covering the drain loop and the SQL
+  recovery lifecycle, the first coverage of that layer.
 - Payload retention: `redact_expired_payloads()` plus a daily `pg_cron` job
   replaces `raw_payload` with `[REDACTED]` on finished rows past a 90-day
   window, leaving the row and its audit trail intact. Mid-flight and

@@ -175,13 +175,17 @@ Deno.test("Recovery - Drain Loop Clears a Backlog Larger Than One Batch", async 
   }
 });
 
-Deno.test("Recovery - Drain Budget Bounds the Loop", async (): Promise<void> => {
+Deno.test("Recovery - Drain Budget Bounds the Loop but Never Below One Batch", async (): Promise<void> => {
   const { testDbClient, originalFetch, teardown } = setupWorkerEnvironment();
   const channel = "rec_drain_2";
 
-  // A budget smaller than one row's timeout leaves no room for even the first
-  // batch, so the isolate must decline to claim rather than start work it
-  // cannot bound. The sweep re-pings; nothing is lost.
+  // A budget smaller than one row's timeout must still drain exactly one batch
+  // and then stop. Bounding it at zero instead would make the worker answer
+  // every wake-up by doing nothing — rows piling up in 'pending' while the
+  // sweep re-pings a worker that has silently opted out — and that state is
+  // reachable just by raising WORKER_TIMEOUT_MS past the drain default. One
+  // batch per wake-up is the pre-drain-loop behavior, so it is the floor.
+  const ROW_COUNT = 8;
   Deno.env.set("WORKER_TIMEOUT_MS", "5000");
   Deno.env.set("WORKER_DRAIN_BUDGET_MS", "1");
   installIgnoreRouteMock(originalFetch);
@@ -190,9 +194,13 @@ Deno.test("Recovery - Drain Budget Bounds the Loop", async (): Promise<void> => 
     const { error: seedError } = await testDbClient
       .from("inbox_events")
       .insert(
-        seedPayload(channel, [
-          { source_message_id: "budget_0", sync_status: "pending" },
-        ]),
+        seedPayload(
+          channel,
+          Array.from({ length: ROW_COUNT }, (_, i) => ({
+            source_message_id: `budget_${i}`,
+            sync_status: "pending",
+          })),
+        ),
       );
     assertEquals(seedError, null);
 
@@ -205,9 +213,15 @@ Deno.test("Recovery - Drain Budget Bounds the Loop", async (): Promise<void> => 
       .select("sync_status, retry_count")
       .eq("source_channel_id", channel);
 
-    // Untouched and unclaimed: retry_count is still 0, so no attempt was spent.
-    assertEquals(rows?.[0].sync_status, "pending");
-    assertEquals(rows?.[0].retry_count, 0);
+    const processed = rows!.filter((r) => r.sync_status === "ignored");
+    const untouched = rows!.filter((r) =>
+      r.sync_status === "pending" && r.retry_count === 0
+    );
+
+    // Exactly one batch: MAX_BATCH_SIZE claimed and driven terminal, the rest
+    // left for the next wake-up with their attempt budget unspent.
+    assertEquals(processed.length, 5);
+    assertEquals(untouched.length, ROW_COUNT - 5);
   } finally {
     await testDbClient.from("inbox_events").delete().eq(
       "source_channel_id",
@@ -509,6 +523,58 @@ Deno.test("Recovery - Redrive Returns Dead Letters to Pending", async (): Promis
 
     assertEquals(byId.get("d_synced")?.sync_status, "synced");
     assertEquals(byId.get("d_synced")?.redrive_count, 0);
+  } finally {
+    await testDbClient.from("inbox_events").delete().eq(
+      "source_channel_id",
+      channel,
+    );
+    teardown();
+  }
+});
+
+Deno.test("Recovery - Redrive of an Empty Selection Replays Nothing", async (): Promise<void> => {
+  const { testDbClient, teardown } = setupWorkerEnvironment();
+  const channel = "rec_redrive_empty";
+
+  // The regression this guards: with a single `p_ids uuid[] default null`
+  // signature, `p_ids is null` meant "all", and `array_agg` over zero rows is
+  // null — so scripting a redrive from a filter that happened to match nothing
+  // replayed the entire dead-letter queue. The targeted overload now selects on
+  // `id = any(p_ids)`, which matches no rows for both null and empty input.
+  try {
+    const { error: seedError } = await testDbClient
+      .from("inbox_events")
+      .insert(
+        seedPayload(
+          channel,
+          Array.from({ length: 4 }, (_, i) => ({
+            source_message_id: `e_${i}`,
+            sync_status: "dead_letter",
+            retry_count: 5,
+          })),
+        ),
+      );
+    assertEquals(seedError, null);
+
+    const { data: count, error: redriveError } = await testDbClient.rpc(
+      "redrive_dead_letters",
+      { p_ids: [] },
+    );
+    assertEquals(redriveError, null);
+    assertEquals(count, 0);
+
+    const { data: rows } = await testDbClient
+      .from("inbox_events")
+      .select("sync_status, retry_count, redrive_count")
+      .eq("source_channel_id", channel);
+
+    assertEquals(rows?.length, 4);
+    assert(
+      rows!.every((r) =>
+        r.sync_status === "dead_letter" && r.retry_count === 5 &&
+        r.redrive_count === 0
+      ),
+    );
   } finally {
     await testDbClient.from("inbox_events").delete().eq(
       "source_channel_id",

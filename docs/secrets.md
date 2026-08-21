@@ -39,7 +39,11 @@ few non-secret entries:
   The worker keeps claiming while each batch comes back full and a further
   `WORKER_TIMEOUT_MS` still fits inside this budget. Raise it to clear large
   backlogs faster; it must stay under the platform's wall-clock ceiling for
-  background (`waitUntil`) tasks.
+  background (`waitUntil`) tasks. **One batch per wake-up is a floor** — a
+  budget smaller than `WORKER_TIMEOUT_MS` still drains a batch, it just drains
+  no more than one, and the worker logs a warning saying so. Setting this below
+  `WORKER_TIMEOUT_MS` is almost always accidental, and the most likely way in is
+  raising `WORKER_TIMEOUT_MS` past `120000` without touching this.
 - `TEST_SUPABASE_SERVICE_ROLE_KEY` — integration tests only; the local stack's
   service-role key (see [testing.md](testing.md)). Not a deployed secret.
 - `HUBSPOT_API_BASE_URL` — optional; defaults to

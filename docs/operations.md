@@ -87,6 +87,18 @@ It resets the rows to `pending`, zeroes `retry_count` so they are claimable
 again, increments `redrive_count`, and pings the worker once. It returns how
 many rows it moved.
 
+Building the id list from a query is safe — targeting nothing replays nothing:
+
+```sql
+select public.redrive_dead_letters(
+  p_ids => (select array_agg(id) from public.inbox_dead_letters
+            where sync_error_log like '%429%'));
+```
+
+(These are two overloads, on purpose. A single function taking a nullable
+`p_ids` would make the query above replay the _entire_ queue on the day its
+filter matched no rows, because `array_agg` over zero rows is null.)
+
 `sync_error_log` is left in place on purpose: it is the record of why the row
 died, and the next attempt overwrites it only if the row fails again. A row with
 `redrive_count > 1` has now failed twice through five attempts each — that is a
@@ -152,7 +164,11 @@ therefore the isolate's job, not the cron's, and `WORKER_DRAIN_BUDGET_MS`
 faster; keep it under the platform's wall-clock ceiling for background tasks.
 
 If a backlog is draining more slowly than expected, check that budget before
-suspecting the queue.
+suspecting the queue. One batch per wake-up is a floor, so the loop can never
+reduce throughput below what it was before it existed; a budget below
+`WORKER_TIMEOUT_MS` drains a single batch and logs a warning naming both values.
+Seeing that warning means the drain loop is effectively off — the usual cause is
+`WORKER_TIMEOUT_MS` having been raised past the drain default.
 
 ## Payload retention
 

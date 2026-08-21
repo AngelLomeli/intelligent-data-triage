@@ -181,10 +181,9 @@ export type Database = {
         Args: { p_limit?: number; p_retention_days?: number };
         Returns: number;
       };
-      redrive_dead_letters: {
-        Args: { p_ids?: string[]; p_limit?: number };
-        Returns: number;
-      };
+      redrive_dead_letters:
+        | { Args: { p_ids: string[]; p_limit?: number }; Returns: number }
+        | { Args: { p_limit?: number }; Returns: number };
       sweep_stale_events: {
         Args: { p_limit?: number; p_max_attempts?: number };
         Returns: {

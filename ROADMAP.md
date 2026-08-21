@@ -182,9 +182,21 @@ planner cannot prove the partial index applies and falls back to a BitmapOr that
 materializes and sorts the whole eligible set — 16.8 ms and scaling with the
 backlog, against 0.057 ms and constant, measured at 50k rows.
 
-Pinned by eight integration tests in `recovery.test.ts`, the first SQL-lifecycle
+Pinned by ten integration tests in `recovery.test.ts`, the first SQL-lifecycle
 coverage in the suite. Both drain tests were verified failing against the
 previous worker.
+
+A review pass before merge caught two more, both in the new code. The drain
+loop's budget check ran before the first claim, so a `WORKER_DRAIN_BUDGET_MS`
+below `WORKER_TIMEOUT_MS` made the worker answer every wake-up by doing nothing
+— reachable just by raising the row timeout past the drain default, and silent
+except for one info log. One batch per wake-up is now a floor, which also makes
+the change a strict superset of the previous behavior however the budget is set.
+And `redrive_dead_letters` took a single nullable `p_ids` where null meant
+"all", so redriving from a filter that matched no rows replayed the entire
+dead-letter queue (`array_agg` over zero rows is null); it is now two overloads,
+and the targeted one needs no null handling because `id = any(null)` and
+`id = any('{}')` both select nothing.
 
 ### Open: no rate limit on the uncredentialed Telegram→OpenAI path
 

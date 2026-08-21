@@ -598,12 +598,40 @@ export default {
             let batches = 0;
             let claimed = 0;
 
+            // A budget too small to fit a single row would otherwise fail the
+            // check below before the first claim, and the worker would answer
+            // every wake-up by doing nothing at all -- rows piling up in
+            // 'pending' while the sweep re-pings a worker that has silently
+            // opted out. That is reachable by raising WORKER_TIMEOUT_MS past
+            // the drain default without touching WORKER_DRAIN_BUDGET_MS, so it
+            // is a misconfiguration an upgrade can walk into. Say so.
+            if (config.drainBudgetMs < config.workerTimeoutMs) {
+              logger({
+                level: "warn",
+                service: "Worker_Lifecycle",
+                message:
+                  "WORKER_DRAIN_BUDGET_MS is below WORKER_TIMEOUT_MS; draining one batch per wake-up only. Raise the drain budget to clear backlogs in a single isolate.",
+                context: {
+                  drainBudgetMs: config.drainBudgetMs,
+                  workerTimeoutMs: config.workerTimeoutMs,
+                },
+              });
+            }
+
             do {
-              // Only start another batch if a full-budget row still fits.
-              // This keeps WORKER_TIMEOUT_MS meaning exactly what it meant
-              // before -- a per-row budget -- rather than silently becoming a
-              // share of a batch budget.
-              if (Date.now() + config.workerTimeoutMs > drainDeadline) {
+              // Only start another batch if a full-budget row still fits. This
+              // keeps WORKER_TIMEOUT_MS meaning exactly what it meant before --
+              // a per-row budget -- rather than silently becoming a share of a
+              // batch budget.
+              //
+              // Guarded on `batches > 0` so the first batch always runs. The
+              // floor matters: one batch per wake-up is precisely the old
+              // behavior, so however the budget is set, this change can only
+              // add draining and never subtract it.
+              if (
+                batches > 0 &&
+                Date.now() + config.workerTimeoutMs > drainDeadline
+              ) {
                 logger({
                   level: "info",
                   service: "Worker_Lifecycle",

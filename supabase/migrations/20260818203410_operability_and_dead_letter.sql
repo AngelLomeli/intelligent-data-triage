@@ -161,8 +161,22 @@ grant execute on function public.sweep_stale_events(int, int) to service_role;
 -- sync_error_log is preserved, not cleared. It is the forensic record of why
 -- the row died, the next attempt overwrites it on failure anyway, and
 -- .agents/AGENTS.md is explicit that a failure must carry its evidence.
+-- Split across two overloads rather than one function with a nullable p_ids.
+-- With `p_ids uuid[] default null` and `p_ids is null` meaning "all", the
+-- targeted and untargeted forms become the same call whenever the caller's
+-- filter matches nothing: `array_agg` over zero rows returns NULL, so
+--
+--   select public.redrive_dead_letters(
+--     p_ids => (select array_agg(id) from public.inbox_dead_letters
+--               where sync_error_log like '%429%'));
+--
+-- -- a completely natural way to redrive one class of failure -- would replay
+-- the *entire* dead-letter queue on the day no row matched. Splitting on arity
+-- makes the targeted form inherently safe with no null-handling at all: both
+-- `id = any(null)` and `id = any('{}')` select no rows, so a filter that
+-- matches nothing redrives nothing.
 create or replace function public.redrive_dead_letters(
-  p_ids uuid[] default null,
+  p_ids uuid[],
   p_limit int default 100
 )
 returns int
@@ -177,7 +191,7 @@ begin
     select id
     from public.inbox_events
     where sync_status = 'dead_letter'
-      and (p_ids is null or id = any(p_ids))
+      and id = any(p_ids)
     order by created_at
     limit p_limit
     for update skip locked
@@ -202,10 +216,45 @@ end;
 $$;
 
 comment on function public.redrive_dead_letters(uuid[], int) is
-  'Replays dead-lettered rows: resets sync_status to pending and retry_count to 0, increments redrive_count, preserves sync_error_log, and pings the worker once. Pass p_ids to target specific rows, or omit for the oldest p_limit.';
+  'Replays the named dead-lettered rows: resets sync_status to pending and retry_count to 0, increments redrive_count, preserves sync_error_log, and pings the worker once. A null or empty p_ids replays nothing.';
 
 revoke all on function public.redrive_dead_letters(uuid[], int) from public;
 grant execute on function public.redrive_dead_letters(uuid[], int) to service_role;
+
+-- The untargeted form: oldest p_limit dead letters. Delegates rather than
+-- duplicating the write, and returns 0 explicitly when there is nothing to
+-- replay -- which is the case the single-function version got wrong.
+create or replace function public.redrive_dead_letters(p_limit int default 100)
+returns int
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_ids uuid[];
+begin
+  select array_agg(t.id) into v_ids
+  from (
+    select id
+    from public.inbox_events
+    where sync_status = 'dead_letter'
+    order by created_at
+    limit p_limit
+  ) t;
+
+  if v_ids is null then
+    return 0;
+  end if;
+
+  return public.redrive_dead_letters(v_ids, p_limit);
+end;
+$$;
+
+comment on function public.redrive_dead_letters(int) is
+  'Replays the oldest p_limit dead-lettered rows. See redrive_dead_letters(uuid[], int) to target specific rows.';
+
+revoke all on function public.redrive_dead_letters(int) from public;
+grant execute on function public.redrive_dead_letters(int) to service_role;
 
 -- Left-joined against the status list so every state is always present, including
 -- with a count of zero. A monitoring check that alerts on a missing row is a
