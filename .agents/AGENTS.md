@@ -106,6 +106,14 @@ logger({
   stop when a batch is partial (the queue is empty) or when the remaining budget
   can no longer fit another full-row timeout. Bound the loop with a batch-level
   deadline — never let per-row budgets multiply into an unbounded isolate.
+- **One batch per wake-up is the floor.** Evaluate that budget check only after
+  a batch has already run. Checking it first means a budget smaller than one
+  row's timeout claims nothing at all, and the worker answers every ping by
+  doing nothing while rows pile up in `pending` — a total stall whose only trace
+  is a log line. Keeping the first batch unconditional also makes the loop a
+  strict superset of the single-claim behavior it replaced, so no budget value
+  can make throughput worse than not having it. Warn when a budget is set below
+  the row timeout; it is nearly always accidental.
 - **Dependency Injection & V8 Isolates:** Never use module-level singletons
   (e.g., `let supabaseAdminInstance`) for database clients that rely on
   environment variables directly inside the module. In a warm V8 isolate pool,

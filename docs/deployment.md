@@ -106,6 +106,37 @@ supabase link --project-ref <your-project-ref>
 supabase db push
 ```
 
+This schedules two `pg_cron` jobs. Confirm both after pushing:
+
+```sql
+select jobname, schedule from cron.job;
+```
+
+- `requeue_stale_events` (every 5 minutes) — the recovery sweep. It requeues
+  stale rows and promotes attempt-exhausted ones to `dead_letter`.
+- `redact_expired_payloads` (daily, 03:17 UTC) — **retention, and it destroys
+  data by design.** Ninety days after a row reaches `synced`, `ignored`, or
+  `no_action`, its `raw_payload` is overwritten with `[REDACTED]`. The row, its
+  state, its attempt history and its extracted fields all survive; the original
+  message text does not, and it is not recoverable.
+
+That default is deliberate — `raw_payload` holds the full text of every message
+the bot has seen — but it is a data-handling policy, so decide it rather than
+inherit it. To change the window or turn it off:
+
+```sql
+-- A different window (the job body calls the function with its defaults).
+select cron.alter_job(
+  (select jobid from cron.job where jobname = 'redact_expired_payloads'),
+  command => $$select public.redact_expired_payloads(p_retention_days => 365)$$);
+
+-- Or disable retention entirely and keep payloads indefinitely.
+select cron.unschedule('redact_expired_payloads');
+```
+
+Dead-lettered and mid-flight rows are never redacted; the reasoning and the
+trade-off are in [operations.md](operations.md#payload-retention).
+
 ---
 
 ## 3. Configure HubSpot Custom Properties

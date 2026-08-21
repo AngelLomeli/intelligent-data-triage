@@ -53,7 +53,12 @@ GB database, and 100 GB file storage
   attachment incidence — replace this with real telemetry once a pilot runs (the
   `inbox_events.source_media_ref` column and bucket usage measure it directly).
   Overage is $0.021/GB-month; a retention policy on `event_attachments` is the
-  lever if it ever matters.
+  lever if it ever matters. Note the payload retention job added alongside the
+  dead-letter work does **not** cover the bucket — it redacts
+  `inbox_events.raw_payload` and leaves stored objects untouched, because
+  deleting them correctly requires the Storage API rather than SQL. Attachment
+  retention is still the open lever; see
+  [operations.md](operations.md#payload-retention).
 
 ## Scenarios (steady monthly cost, first year)
 

@@ -110,4 +110,18 @@ deno task test:integration
   touching the CRM, and reports the reason in the logs when the failure write
   itself is rejected and the row is left stranded.
 
+- **Recovery Integration Tests:** Cover the recovery path itself, which
+  previously had no coverage because the sweep lived as an anonymous string
+  inside `cron.schedule` and could not be called: one wake-up drains a backlog
+  larger than a single batch (and still drains exactly one batch when the drain
+  budget is too small to fit a row, so a misconfigured budget cannot stall the
+  worker outright); the sweep requeues rows under the attempt cap, promotes
+  exhausted ones to `dead_letter` from both `failed` and `processing`, reclaims
+  a row whose `retry_count` is NULL, leaves terminal states alone, and claims
+  oldest-first; a redrive returns dead letters to `pending` with `retry_count`
+  reset, `redrive_count` incremented and `sync_error_log` preserved, while a
+  redrive targeting an empty selection replays nothing; retention redacts
+  finished payloads only, leaving mid-flight and dead-lettered rows intact; and
+  the health view reports every status including the ones with no rows.
+
 For current test counts and how to run each tier, see [testing.md](testing.md).
