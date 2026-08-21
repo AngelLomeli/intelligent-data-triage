@@ -84,6 +84,16 @@ If you expand the platform to include a public or client-facing dashboard, you
 must write appropriate RLS policies to expose only the rows each tenant or user
 should see.
 
+The operator views (`inbox_pipeline_health`, `inbox_dead_letters`) are declared
+`with (security_invoker = true)`, which is what keeps that posture intact: a
+view defaults to running with its owner's privileges and would otherwise read
+straight through RLS, handing any role that can select the view a readable copy
+of the inbox. Both are additionally revoked from `public`, `anon`, and
+`authenticated`, and granted only to `service_role`. `inbox_dead_letters` also
+omits `raw_payload` — triage needs the failure reason and the source
+coordinates, not the message body. Any new view over `inbox_events` must follow
+the same three rules.
+
 ---
 
 ## 5. Secret Hygiene (pre-commit guard)

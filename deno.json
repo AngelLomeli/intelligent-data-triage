@@ -5,7 +5,7 @@
   "tasks": {
     "test": "deno task test:unit && deno task test:integration",
     "test:unit": "deno test --allow-env=ENVIRONMENT,SUPABASE_URL,SUPABASE_SERVICE_ROLE_KEY,TELEGRAM_BOT_WEBHOOK_SECRET,TELEGRAM_BOT_TOKEN,OPENAI_* --allow-net=127.0.0.1 supabase/functions/ingest-webhook supabase/functions/_shared",
-    "test:integration": "deno test --allow-env=ENVIRONMENT,INTERNAL_WEBHOOK_SECRET,SUPABASE_URL,SUPABASE_SERVICE_ROLE_KEY,OPENAI_*,HUBSPOT_ACCESS_TOKEN,HUBSPOT_DEFAULT_OWNER_ID,HUBSPOT_API_BASE_URL,WORKER_TIMEOUT_MS,TELEGRAM_BOT_TOKEN,TELEGRAM_BOT_WEBHOOK_SECRET,TEST_SUPABASE_SERVICE_ROLE_KEY --env-file=supabase/functions/.env.test --allow-net=127.0.0.1,localhost supabase/functions/event-worker"
+    "test:integration": "deno test --allow-env=ENVIRONMENT,INTERNAL_WEBHOOK_SECRET,SUPABASE_URL,SUPABASE_SERVICE_ROLE_KEY,OPENAI_*,HUBSPOT_ACCESS_TOKEN,HUBSPOT_DEFAULT_OWNER_ID,HUBSPOT_API_BASE_URL,WORKER_TIMEOUT_MS,WORKER_DRAIN_BUDGET_MS,TELEGRAM_BOT_TOKEN,TELEGRAM_BOT_WEBHOOK_SECRET,TEST_SUPABASE_SERVICE_ROLE_KEY --env-file=supabase/functions/.env.test --allow-net=127.0.0.1,localhost supabase/functions/event-worker"
   },
   "imports": {
     "$shared/": "./supabase/functions/_shared/"

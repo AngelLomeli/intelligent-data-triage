@@ -10,6 +10,46 @@ and this project adheres to
 
 ### Added
 
+- `dead_letter` terminal state for events that exhaust the five-attempt cap,
+  with `inbox_pipeline_health` and `inbox_dead_letters` views, a
+  `redrive_dead_letters()` replay RPC, and a `redrive_count` column that
+  survives the `retry_count` reset a replay performs.
+- Drain loop in `event-worker`: one wake-up now keeps claiming batches until the
+  queue empties or `WORKER_DRAIN_BUDGET_MS` (default `120000`) runs out, instead
+  of claiming a single batch and returning.
+- `docs/operations.md` — runbook for reading pipeline health, triaging dead
+  letters, and diagnosing a stalled queue.
+- `recovery.test.ts` — nine integration tests covering the drain loop and the
+  SQL recovery lifecycle, the first coverage of that layer.
+- Payload retention: `redact_expired_payloads()` plus a daily `pg_cron` job
+  replaces `raw_payload` with `[REDACTED]` on finished rows past a 90-day
+  window, leaving the row and its audit trail intact. Mid-flight and
+  `dead_letter` rows are exempt — their payloads are still needed. Storage
+  attachments are not covered.
+
+### Changed
+
+- The recovery sweep moved out of the inline `cron.schedule` string into
+  `public.sweep_stale_events()`, which reports `(requeued, dead_lettered)` and
+  can be called directly. Its per-sweep limit rose from 10 to 100.
+- `WORKER_TIMEOUT_MS` is documented as the per-row budget it has always been;
+  the batch-level budget is the new `WORKER_DRAIN_BUDGET_MS`.
+
+### Fixed
+
+- Rows that exhausted the attempt cap stayed in `failed` (or, worse,
+  `processing`) permanently, with no view, alert, or replay path.
+- A backlog drained at roughly 60 rows/hour, because the sweep pinged once per
+  run and the worker claimed one batch per ping.
+- Rows with a NULL `retry_count` were swept by neither the recovery sweep nor
+  `claim_pending_events`, stalling permanently in a non-terminal state.
+- The sweep's `limit` was unordered and could starve a row indefinitely once the
+  worker fell behind.
+- The sweep's scan no longer degrades to a full sort of the eligible set under a
+  large backlog (measured 16.8 ms → 0.057 ms at 50k rows).
+- `database.types.ts` regenerated; it had drifted and was missing
+  `worker_dispatch_config()`.
+
 - Initial public release of the Telegram → HubSpot triage pipeline:
   `ingest-webhook` (Telegram webhook ingestion with payload cap and timing-safe
   auth), `event-worker` (batched enrichment via OpenAI structured extraction and

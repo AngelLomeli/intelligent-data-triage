@@ -114,9 +114,17 @@ Two things worth knowing:
 
 ### Notes
 
+- The integration tier is two files, both under
+  `supabase/functions/event-worker/`. `event-worker.test.ts` covers the
+  enrichment pipeline (extraction, CRM routing, media, timeouts, idempotency);
+  `recovery.test.ts` covers the recovery path — the drain loop and the SQL
+  lifecycle (`sweep_stale_events`, `redrive_dead_letters`, and the operator
+  views). They share one harness in `test_support.ts`: the preflight guard,
+  environment setup, and the `EdgeRuntime.waitUntil` trap. Nothing in `index.ts`
+  imports `test_support.ts`, so it is absent from the edge bundle.
 - The tests connect to the stack at `http://127.0.0.1:54321` (the default local
   Kong gateway). If you changed local ports in `supabase/config.toml`, update
-  `LOCAL_STACK_URL` in `event-worker.test.ts` accordingly.
+  `LOCAL_STACK_URL` in `test_support.ts` accordingly.
 - Each test seeds its own rows into `inbox_events` and deletes them in a
   `finally` block, so the suite can be re-run without resetting the database. If
   a run is interrupted, `supabase db reset` restores a clean state.

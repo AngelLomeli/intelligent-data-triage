@@ -31,8 +31,15 @@ few non-secret entries:
 - `ENVIRONMENT` — optional; `development` (default) or `production`. In
   development the worker rewrites local Storage URLs to `127.0.0.1`; set it to
   `production` when deployed.
-- `WORKER_TIMEOUT_MS` — optional; the per-batch worker execution budget in
-  milliseconds (default `25000`).
+- `WORKER_TIMEOUT_MS` — optional; the execution budget for a **single row** in
+  milliseconds (default `25000`). When it expires, that row's in-flight
+  OpenAI/HubSpot/Telegram calls are cancelled and the row is marked `failed`.
+- `WORKER_DRAIN_BUDGET_MS` — optional; the total wall-clock budget one woken
+  isolate spends draining the queue across successive claims (default `120000`).
+  The worker keeps claiming while each batch comes back full and a further
+  `WORKER_TIMEOUT_MS` still fits inside this budget. Raise it to clear large
+  backlogs faster; it must stay under the platform's wall-clock ceiling for
+  background (`waitUntil`) tasks.
 - `TEST_SUPABASE_SERVICE_ROLE_KEY` — integration tests only; the local stack's
   service-role key (see [testing.md](testing.md)). Not a deployed secret.
 - `HUBSPOT_API_BASE_URL` — optional; defaults to

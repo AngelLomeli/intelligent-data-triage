@@ -54,10 +54,29 @@ logger({
   accounting misses paths (a crashed isolate writes nothing at all), and any
   missed path lets the DLQ sweeper requeue the row forever.
 - Avoid deleting rows. Always utilize terminal states (`synced`, `failed`,
-  `ignored`, `no_action`) for accurate observability and dead-letter queue
-  sweeps. `synced` means a destination record exists; `no_action` means the
-  event was processed successfully but intentionally produced no destination
-  record.
+  `ignored`, `no_action`, `dead_letter`) for accurate observability and
+  dead-letter queue sweeps. `synced` means a destination record exists;
+  `no_action` means the event was processed successfully but intentionally
+  produced no destination record.
+- **`dead_letter` is written by the sweep alone.** It means "exhausted the
+  attempt cap", which only the component that counts attempts can know. The
+  worker's terminal writes stay compare-and-set out of `processing` and must
+  never assign it — a worker that dead-letters its own row would do so without
+  knowing whether the sweep intended to grant it another attempt. Keeping the
+  two separate is also what makes `failed` honest: it now means "will be
+  retried", so a row sitting there is mid-recovery rather than lost.
+- **A recovery predicate must tolerate a NULL counter.** `retry_count` is
+  nullable, and `retry_count < 5` is NULL-false — a predicate written that way
+  silently excludes the row from its own sweep while `claim_pending_events`
+  (which coalesces) still counts it. Use `coalesce(retry_count, 0)` on both
+  sides of any attempt-cap comparison.
+- **Keep the redundant `sync_status in (...)` on the sweep's claim.** It exists
+  so the planner can use the partial index for ordering; without it a bare
+  `(A and X) or (B and Y)` is not provably implied by the index predicate and
+  the plan degrades to a BitmapOr that materializes and sorts the entire
+  eligible set. Measured on a 50k backlog: 16.8 ms and scaling with the backlog,
+  versus 0.057 ms and constant. It looks removable and is not; verify with
+  `EXPLAIN` before touching it.
 - **Terminal writes are compare-and-set.** Any worker write that moves a row to
   a terminal state must include `.eq("sync_status", "processing")`. The worker
   runs in a warm isolate whose timed-out continuation can outlive its budget; a
@@ -70,9 +89,23 @@ logger({
   `pending`). This creates a rate-limit amplification loop (DDoS effect) during
   `pg_cron` sweeps. `pg_cron` jobs must explicitly call the worker wake-up
   function exactly _once_ per batch after sweeping.
+- **Views over `inbox_events` must set `security_invoker = true`.** A view
+  defaults to running with its owner's privileges, which reads straight through
+  the deny-by-default RLS on the table and hands any role holding `select` on
+  the view a readable copy of the inbox. Pair it with an explicit
+  `revoke ... from public, anon, authenticated` and a grant to `service_role`;
+  the default ACL happens to withhold `select` today, but that depends on which
+  role applies the migration.
 
 ## 4. Edge Function Architecture
 
+- **A wake-up is a doorbell, not a work item.** The ping carries no row IDs, and
+  the sweeper sends exactly one per run. A worker that claims a single batch and
+  returns therefore caps recovery at the cron interval no matter how idle it is.
+  Drain in a loop instead: keep claiming while each batch comes back full, and
+  stop when a batch is partial (the queue is empty) or when the remaining budget
+  can no longer fit another full-row timeout. Bound the loop with a batch-level
+  deadline — never let per-row budgets multiply into an unbounded isolate.
 - **Dependency Injection & V8 Isolates:** Never use module-level singletons
   (e.g., `let supabaseAdminInstance`) for database clients that rely on
   environment variables directly inside the module. In a warm V8 isolate pool,

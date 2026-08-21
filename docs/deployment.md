@@ -244,3 +244,24 @@ TELEGRAM_BOT_WEBHOOK_SECRET="your_custom_webhook_secret" \
 Send a test message to your Telegram bot. You should see a successful run in the
 Supabase Edge Function logs, and the structured lead should appear in your
 HubSpot pipeline within seconds.
+
+Then confirm the pipeline agrees:
+
+```sql
+select * from public.inbox_pipeline_health;
+```
+
+Your test message should be counted under `synced` (or `no_action` / `ignored`,
+depending on what you sent). What you are checking for is that nothing is
+sitting in `pending` with a climbing `oldest_age_seconds` — that means the
+database is not reaching the worker, and the cause is almost always the Vault
+secrets in step 4. `docs/operations.md` covers reading this view, triaging
+`dead_letter` rows, and replaying them.
+
+Two knobs worth setting deliberately before you carry real traffic:
+
+- `WORKER_TIMEOUT_MS` (default `25000`) — the budget for a single row.
+- `WORKER_DRAIN_BUDGET_MS` (default `120000`) — how long one woken isolate keeps
+  draining the queue. This is what governs how fast a backlog clears after an
+  outage; it must stay under your platform's wall-clock ceiling for background
+  (`waitUntil`) tasks.

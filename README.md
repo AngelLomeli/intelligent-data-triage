@@ -29,11 +29,13 @@ and crash recovery.
 
 Rather than introducing a dedicated message broker, IDTP stores every inbound
 webhook as a durable inbox record in PostgreSQL. Each record progresses through
-a state machine (pending → processing → synced, failed, ignored, or no_action
-(for incoming mesages)). Records remain durable in the inbox throughout their
-lifecycle. Failed and stale `processing` records are periodically reclaimed by
-the recovery loop, providing broker-like retry semantics while keeping the
-architecture entirely database-native.
+a state machine (pending → processing → synced, failed, ignored, no_action, or
+dead_letter). Records remain durable in the inbox throughout their lifecycle.
+Failed and stale `processing` records are periodically reclaimed by the recovery
+loop, providing broker-like retry semantics while keeping the architecture
+entirely database-native. A record that exhausts its attempt budget lands in
+`dead_letter`, where it is visible in `inbox_dead_letters` and replayable with
+`redrive_dead_letters()` rather than disappearing into an ambiguous `failed`.
 
 ```text
   Telegram
@@ -92,10 +94,21 @@ run. Full methodology, scenarios, and sources in [docs/costs.md](docs/costs.md).
 
 ## Roadmap
 
-This release is the database-native reference implementation. The dispatch
-internals are planned to migrate to Supabase Queues (pgmq) — the reasoning is
-documented in [docs/pgnet_vs_cdc.md](docs/pgnet_vs_cdc.md) and the plan in
-[ROADMAP.md](ROADMAP.md).
+This release is the database-native reference implementation. The near-term
+direction, in priority order, is in [ROADMAP.md](ROADMAP.md):
+
+1. **Source coverage & ingest accountability** — the ingestion boundary handles
+   one Telegram update type and silently drops the rest, including media it
+   cannot represent. Unlike a dead-lettered row, a dropped update leaves nothing
+   to replay. This is the next release.
+2. **Spend and abuse bounds** — there is no per-sender rate limit and no daily
+   extraction budget on the uncredentialed Telegram→OpenAI path.
+3. **Queue dispatch → pgmq** — reasoning in
+   [docs/pgnet_vs_cdc.md](docs/pgnet_vs_cdc.md), scoped against what the
+   extension actually ships in [ROADMAP.md](ROADMAP.md).
+4. **A genuinely pluggable intelligence layer** — which needs the extraction
+   type lifted out of the OpenAI adapter before a second one can be added
+   cleanly.
 
 ## Resiliency & High-Traffic Concurrency Control
 
@@ -123,6 +136,16 @@ while preventing duplicate processing and recovering from transient failures:
   can remain stranded in the `processing` state. A scheduled `pg_cron` job
   periodically reconciles both failed and stale processing records, ensuring
   eventual completion and crash recovery without requiring an external queue.
+- **Backlog Drain:** A wake-up ping is a doorbell, not a work item — it carries
+  no row IDs. One woken isolate therefore keeps claiming batches until the queue
+  is empty or its drain budget runs out, so a backlog clears at the worker's
+  pace rather than the cron interval's.
+- **Visible Dead Letters:** Rows that exhaust the attempt cap are moved to a
+  distinct `dead_letter` state instead of being left in `failed`, where "will be
+  retried" and "will never be retried" were indistinguishable. `pipeline_health`
+  and `inbox_dead_letters` make the backlog and the casualties queryable, and
+  `redrive_dead_letters()` replays them once the cause is fixed. See
+  [docs/operations.md](docs/operations.md).
 - **Intermediate Result Caching:** When a failed row is retried by the recovery
   loop, the worker bypasses expensive OpenAI extractions and media transfers if
   the intermediate payload was successfully cached on the prior attempt.

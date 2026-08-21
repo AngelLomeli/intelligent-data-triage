@@ -43,6 +43,7 @@ export type Database = {
           id: string;
           intent: string | null;
           raw_payload: string;
+          redrive_count: number;
           retry_count: number | null;
           source_actor_id: string;
           source_actor_name: string | null;
@@ -62,6 +63,7 @@ export type Database = {
           id?: string;
           intent?: string | null;
           raw_payload: string;
+          redrive_count?: number;
           retry_count?: number | null;
           source_actor_id: string;
           source_actor_name?: string | null;
@@ -81,6 +83,7 @@ export type Database = {
           id?: string;
           intent?: string | null;
           raw_payload?: string;
+          redrive_count?: number;
           retry_count?: number | null;
           source_actor_id?: string;
           source_actor_name?: string | null;
@@ -96,7 +99,52 @@ export type Database = {
       };
     };
     Views: {
-      [_ in never]: never;
+      inbox_dead_letters: {
+        Row: {
+          created_at: string | null;
+          id: string | null;
+          redrive_count: number | null;
+          retry_count: number | null;
+          source_actor_name: string | null;
+          source_channel_id: string | null;
+          source_message_id: string | null;
+          sync_error_log: string | null;
+          updated_at: string | null;
+        };
+        Insert: {
+          created_at?: string | null;
+          id?: string | null;
+          redrive_count?: number | null;
+          retry_count?: number | null;
+          source_actor_name?: string | null;
+          source_channel_id?: string | null;
+          source_message_id?: string | null;
+          sync_error_log?: string | null;
+          updated_at?: string | null;
+        };
+        Update: {
+          created_at?: string | null;
+          id?: string | null;
+          redrive_count?: number | null;
+          retry_count?: number | null;
+          source_actor_name?: string | null;
+          source_channel_id?: string | null;
+          source_message_id?: string | null;
+          sync_error_log?: string | null;
+          updated_at?: string | null;
+        };
+        Relationships: [];
+      };
+      inbox_pipeline_health: {
+        Row: {
+          latest_activity: string | null;
+          oldest_age_seconds: number | null;
+          oldest_created_at: string | null;
+          row_count: number | null;
+          sync_status: string | null;
+        };
+        Relationships: [];
+      };
     };
     Functions: {
       claim_pending_events: {
@@ -109,6 +157,7 @@ export type Database = {
           id: string;
           intent: string | null;
           raw_payload: string;
+          redrive_count: number;
           retry_count: number | null;
           source_actor_id: string;
           source_actor_name: string | null;
@@ -128,6 +177,28 @@ export type Database = {
         };
       };
       invoke_worker_webhook: { Args: never; Returns: undefined };
+      redact_expired_payloads: {
+        Args: { p_limit?: number; p_retention_days?: number };
+        Returns: number;
+      };
+      redrive_dead_letters: {
+        Args: { p_ids?: string[]; p_limit?: number };
+        Returns: number;
+      };
+      sweep_stale_events: {
+        Args: { p_limit?: number; p_max_attempts?: number };
+        Returns: {
+          dead_lettered: number;
+          requeued: number;
+        }[];
+      };
+      worker_dispatch_config: {
+        Args: never;
+        Returns: {
+          configured: boolean;
+          secret_name: string;
+        }[];
+      };
     };
     Enums: {
       [_ in never]: never;
