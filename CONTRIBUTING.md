@@ -22,7 +22,9 @@ tier runs on Deno alone.
 - `supabase/migrations/` — the database schema and the state machine.
 - `docs/` — architecture, security, deployment, secrets, costs, testing, and
   day-to-day operations (`operations.md`: pipeline health, dead-letter triage,
-  redrive, retention).
+  redrive, retention). Start with
+  [architecture-changelog.md](docs/architecture-changelog.md) for how the
+  pipeline got its current shape and what the suite proves about it.
 
 ## Running the tests
 

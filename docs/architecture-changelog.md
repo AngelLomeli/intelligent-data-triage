@@ -1,4 +1,10 @@
-# Architecture Change Log: Phase 1
+# Architecture Change Log
+
+How the pipeline came to be shaped the way it is, and what the test suite proves
+about it. For how to _run_ the tests, see [testing.md](testing.md); for
+day-to-day operation, see [operations.md](operations.md).
+
+## Phase 1
 
 > **Naming note:** Phase 1 began with Telegram-specific naming
 > (`telegram-ingest`, `telegram-worker`, `telegram_leads`). The generalization
@@ -6,9 +12,9 @@
 > `inbox_events`, with source/cognitive/destination integrations abstracted
 > behind adapter interfaces. This document reflects the final names.
 
-## Changes Made
+### Changes Made
 
-### 1. Ingestion & Worker Decoupling (Event-Driven Inbox Pattern)
+#### 1. Ingestion & Worker Decoupling (Event-Driven Inbox Pattern)
 
 - Split the monolithic logic into `ingest-webhook` and `event-worker` Edge
   Functions.
@@ -17,7 +23,7 @@
 - Implemented cryptographic signature verification
   (`X-Telegram-Bot-Api-Secret-Token`) for ingestion security.
 
-### 2. Relational Hardening & Idempotency
+#### 2. Relational Hardening & Idempotency
 
 - Added composite unique constraints `(source_channel_id, source_message_id)` to
   the `inbox_events` table.
@@ -26,7 +32,7 @@
 - Structured a Dead-Letter Queue (DLQ) sweeper using `pg_cron` to recover
   orphaned processing records.
 
-### 3. Media Proxying & Memory Safety
+#### 3. Media Proxying & Memory Safety
 
 - Setup private `event_attachments` Supabase Storage bucket.
 - Refactored Telegram media fetching to pipe `ReadableStream` directly into
@@ -34,7 +40,7 @@
 - Implemented one-year Signed URLs injected into HubSpot Deal descriptions
   (lifetime rationale in `docs/security.md` §6).
 
-### 4. Logging & Configuration Hardening
+#### 4. Logging & Configuration Hardening
 
 - Implemented a unified, structured JSON `logger` mapped to
   `{ level, service, message, context }` specifications for SIEM ingestion.
@@ -44,7 +50,7 @@
 - Codified strict development standards into `.agents/AGENTS.md` (HubSpot date
   formatting, V8 client scoping, DLQ webhook dampening).
 
-### 5. Open-Core Adapter Refactor
+#### 5. Open-Core Adapter Refactor
 
 - Abstracted the Telegram, OpenAI, and HubSpot integrations behind
   `SourceAdapter`, `CognitiveAdapter`, and `DestinationAdapter` interfaces in
@@ -56,7 +62,7 @@
 
 ---
 
-## Verification & Testing Results
+## What the Suite Verifies
 
 The suite is split into offline unit tests and stack-backed integration tests
 (see [testing.md](testing.md)):
@@ -66,7 +72,7 @@ deno task test:unit
 deno task test:integration
 ```
 
-### Outputs
+### Coverage by tier
 
 - **Ingestion Unit Tests:** Rejects unauthorized webhooks, rejects bloated
   payloads (by `Content-Length`, and by a streamed byte cap for a chunked body
@@ -109,7 +115,6 @@ deno task test:integration
   lands processed general inquiries in the `no_action` terminal state without
   touching the CRM, and reports the reason in the logs when the failure write
   itself is rejected and the row is left stranded.
-
 - **Recovery Integration Tests:** Cover the recovery path itself, which
   previously had no coverage because the sweep lived as an anonymous string
   inside `cron.schedule` and could not be called: one wake-up drains a backlog
