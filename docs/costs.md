@@ -32,6 +32,20 @@ Failed attempts do not multiply this: extractions are cached on the row
 (`schema_version: "1.0"`), so bounded retries (max 5 attempts) reuse the first
 successful extraction instead of re-calling OpenAI.
 
+Two things bound _how many_ extractions happen at all:
+
+- **Only events with text are extracted.** A media-only message (a photo or
+  voice note with no caption) skips the cognitive layer entirely and finishes in
+  `no_action` with its attachment stored. It previously bought a full request
+  whose entire input was a `[MEDIA ATTACHED]` marker.
+- **Updates the adapter cannot process never reach OpenAI.** They land in
+  `unsupported` at ingest, costing a table row and no tokens.
+
+Neither is a spend _limit_. The only bound on who can trigger extractions is
+`TELEGRAM_ALLOWED_CHAT_IDS`, and it is unset (open) by default; there is still
+no per-sender rate limit and no daily cap. For an open bot on a public group,
+that remains the dominant cost risk — see [ROADMAP.md](../ROADMAP.md).
+
 ## Supabase platform cost
 
 Pro plan: **$25/month**, including 2M Edge Function invocations ($2/1M after), 8

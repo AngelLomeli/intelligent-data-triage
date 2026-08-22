@@ -10,9 +10,45 @@ export interface NormalizedEvent {
   source_channel_id: string;
   source_message_id: string;
   source_actor_name: string;
+  /**
+   * The human-authored text of the event, empty when there is none.
+   *
+   * Empty is meaningful and must not be conflated with absent: a media-only
+   * message (a photo or voice note posted with no caption) is a real event
+   * worth persisting and worth transferring the attachment for, but it carries
+   * nothing for the cognitive layer to read. The worker skips extraction when
+   * this is blank rather than paying for a request that can only report that
+   * there was nothing to extract.
+   */
   raw_payload: string;
   source_media_ref: string | null;
 }
+
+/**
+ * What a source adapter decided about one inbound webhook body.
+ *
+ * The three outcomes exist because "I cannot process this" and "there is
+ * nothing here" are different facts with different consequences, and collapsing
+ * them into a single `null` return is what let unsupported updates disappear
+ * without trace. Only `discard` may leave no record behind.
+ */
+export type NormalizationResult =
+  /** Actionable. Persist as `pending`; the worker will claim it. */
+  | { kind: "process"; event: NormalizedEvent }
+  /**
+   * Recognized as a real inbound event, but outside what this adapter can turn
+   * into a work item. Persist as `unsupported` — a terminal state at birth — so
+   * the loss is measurable and the payload is still there to replay once
+   * coverage catches up. `reason` is a stable machine-readable token, not prose:
+   * it is what `inbox_unsupported_summary` groups by to answer "which update
+   * types are actually worth supporting".
+   */
+  | { kind: "record"; event: NormalizedEvent; reason: string }
+  /**
+   * Nothing worth a row: an empty or unparseable body, or traffic refused by
+   * the chat allowlist. Acknowledged and dropped.
+   */
+  | { kind: "discard"; reason: string };
 
 export interface SourceAdapter {
   /**
@@ -26,9 +62,13 @@ export interface SourceAdapter {
    * format. The ingestion boundary reads the body — enforcing the size cap —
    * before calling this, so the adapter never touches the Request stream and the
    * size limit holds regardless of whether a `Content-Length` header was sent.
-   * Returns null if the event should be ignored (e.g. an edited message).
+   *
+   * An implementation must return `discard` only when there is genuinely
+   * nothing to record. Anything it recognizes as an inbound event but cannot
+   * turn into a work item belongs in `record`, so the gap is measurable and
+   * replayable instead of silent.
    */
-  normalizePayload(rawBody: string): Promise<NormalizedEvent | null>;
+  normalizePayload(rawBody: string): Promise<NormalizationResult>;
 
   /**
    * Fetches media as a stream to be pushed to storage.

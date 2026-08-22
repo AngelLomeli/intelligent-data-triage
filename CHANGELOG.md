@@ -26,6 +26,16 @@ and this project adheres to
   window, leaving the row and its audit trail intact. Mid-flight and
   `dead_letter` rows are exempt — their payloads are still needed. Storage
   attachments are not covered.
+- `unsupported` terminal state: an inbound update the source adapter cannot turn
+  into a work item is now persisted with the reason it was not processed instead
+  of being acknowledged and dropped. `inbox_unsupported_summary` groups these by
+  reason so coverage gaps are ranked by volume.
+- `TELEGRAM_ALLOWED_CHAT_IDS` — optional comma-separated allowlist of Telegram
+  chat IDs, enforced at the ingestion boundary before anything is persisted.
+  **Unset means open**, which is the prior behavior, so upgrades do not start
+  refusing traffic.
+- Media coverage for `video`, `voice`, `audio`, `animation` and `video_note`;
+  these now set `source_media_ref` rather than being ignored.
 
 ### Changed
 
@@ -34,6 +44,19 @@ and this project adheres to
   can be called directly. Its per-sweep limit rose from 10 to 100.
 - `WORKER_TIMEOUT_MS` is documented as the per-row budget it has always been;
   the batch-level budget is the new `WORKER_DRAIN_BUDGET_MS`.
+- `SourceAdapter.normalizePayload` returns a `NormalizationResult` discriminated
+  union (`process` / `record` / `discard`) instead of `NormalizedEvent | null`.
+  **Breaking for custom source adapters**: a `null` return previously meant both
+  "cannot process" and "nothing here", and conflating them is what made dropped
+  updates invisible.
+- A media-only message (media with no caption) no longer calls the cognitive
+  adapter. Its `raw_payload` is empty rather than a bare `[MEDIA ATTACHED]`
+  marker, and the worker transfers the attachment and finishes in `no_action`.
+  Previously each one bought an OpenAI request whose entire input was the
+  marker, scored it as noise, and landed in `ignored` without transferring the
+  media.
+- The `on_event_inserted` trigger now fires only for `pending` rows, so a row
+  that is terminal at birth does not wake a worker isolate.
 
 ### Fixed
 

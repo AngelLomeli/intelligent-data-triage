@@ -145,6 +145,15 @@ export type Database = {
         };
         Relationships: [];
       };
+      inbox_unsupported_summary: {
+        Row: {
+          first_seen: string | null;
+          last_seen: string | null;
+          reason: string | null;
+          row_count: number | null;
+        };
+        Relationships: [];
+      };
     };
     Functions: {
       claim_pending_events: {

@@ -619,6 +619,16 @@ Deno.test("Recovery - Retention Redacts Finished Payloads Only", async (): Promi
             retry_count: 1,
             created_at: old,
           },
+          // Recorded-but-never-processed, past the window: redacted. Nothing
+          // will ever reprocess one of these from its payload, so unlike a
+          // dead letter there is no recoverability being traded away — and
+          // these are the highest-volume payloads in the table.
+          {
+            source_message_id: "r_unsupported",
+            sync_status: "unsupported",
+            created_at: old,
+            sync_error_log: "unsupported_update_type:callback_query",
+          },
           // Finished but inside the window.
           { source_message_id: "r_recent", sync_status: "synced" },
         ]),
@@ -641,6 +651,7 @@ Deno.test("Recovery - Retention Redacts Finished Payloads Only", async (): Promi
     );
     assertEquals(byId.get("r_synced"), "[REDACTED]");
     assertEquals(byId.get("r_ignored"), "[REDACTED]");
+    assertEquals(byId.get("r_unsupported"), "[REDACTED]");
     assertEquals(byId.get("r_dead"), "Recovery fixture.");
     assertEquals(byId.get("r_failed"), "Recovery fixture.");
     assertEquals(byId.get("r_recent"), "Recovery fixture.");
@@ -674,8 +685,22 @@ Deno.test("Recovery - Health View Reports Every Status", async (): Promise<void>
 
     // Every state is always present, including with a count of zero: a
     // monitoring check that alerts on a missing row goes quiet exactly when
-    // the pipeline stops producing that state.
-    assertEquals(before?.length, 7);
+    // the pipeline stops producing that state. Asserting the exact count also
+    // catches a state added to the CHECK constraint but not to this view.
+    assertEquals(before?.length, 8);
+    assertEquals(
+      before!.map((r) => r.sync_status).sort(),
+      [
+        "dead_letter",
+        "failed",
+        "ignored",
+        "no_action",
+        "pending",
+        "processing",
+        "synced",
+        "unsupported",
+      ],
+    );
     const baseline = Number(
       before!.find((r) => r.sync_status === "dead_letter")!.row_count,
     );
@@ -710,6 +735,225 @@ Deno.test("Recovery - Health View Reports Every Status", async (): Promise<void>
       .eq("source_channel_id", channel);
     assertEquals(deadLetters?.length, DEAD_COUNT);
     assert(!Object.hasOwn(deadLetters![0], "raw_payload"));
+  } finally {
+    await testDbClient.from("inbox_events").delete().eq(
+      "source_channel_id",
+      channel,
+    );
+    teardown();
+  }
+});
+
+Deno.test("Recovery - Unsupported Rows Are Never Claimed", async (): Promise<void> => {
+  const { testDbClient, teardown } = setupWorkerEnvironment();
+  const channel = "rec_unsupported_claim";
+
+  try {
+    const { error: seedError } = await testDbClient
+      .from("inbox_events")
+      .insert(
+        seedPayload(channel, [
+          {
+            source_message_id: "u_unsupported",
+            sync_status: "unsupported",
+            sync_error_log: "unsupported_update_type:my_chat_member",
+          },
+          { source_message_id: "u_pending", sync_status: "pending" },
+        ]),
+      );
+    assertEquals(seedError, null);
+
+    const { data: claimed, error: claimError } = await testDbClient.rpc(
+      "claim_pending_events",
+      { batch_size: 10 },
+    );
+    assertEquals(claimError, null);
+
+    // 'unsupported' is terminal at birth. The claim takes only 'pending', so a
+    // recorded-but-unprocessable row can never consume an attempt, and its
+    // presence in the table cannot slow the queue down.
+    const claimedIds = (claimed ?? []).map((r: { source_message_id: string }) =>
+      r.source_message_id
+    );
+    assert(claimedIds.includes("u_pending"));
+    assert(!claimedIds.includes("u_unsupported"));
+
+    const { data: after } = await testDbClient
+      .from("inbox_events")
+      .select("source_message_id, sync_status, retry_count")
+      .eq("source_channel_id", channel);
+
+    const row = after!.find((r) => r.source_message_id === "u_unsupported")!;
+    assertEquals(row.sync_status, "unsupported");
+    assertEquals(row.retry_count, 0);
+  } finally {
+    await testDbClient.from("inbox_events").delete().eq(
+      "source_channel_id",
+      channel,
+    );
+    teardown();
+  }
+});
+
+Deno.test("Recovery - Unsupported Summary Ranks Coverage Gaps by Reason", async (): Promise<void> => {
+  const { testDbClient, teardown } = setupWorkerEnvironment();
+  const channel = "rec_unsupported_summary";
+  const reason = `unsupported_update_type:test_${Date.now()}`;
+
+  try {
+    const { error: seedError } = await testDbClient
+      .from("inbox_events")
+      .insert(
+        seedPayload(
+          channel,
+          Array.from({ length: 3 }, (_, i) => ({
+            source_message_id: `s_${i}`,
+            sync_status: "unsupported",
+            sync_error_log: reason,
+          })),
+        ),
+      );
+    assertEquals(seedError, null);
+
+    // The view is the whole reason these rows are persisted: it turns silent
+    // loss into a ranked worklist of which update types to support next.
+    const { data: summary, error: viewError } = await testDbClient
+      .from("inbox_unsupported_summary")
+      .select("reason, row_count, first_seen, last_seen")
+      .eq("reason", reason);
+    assertEquals(viewError, null);
+    assertEquals(summary?.length, 1);
+    assertEquals(Number(summary![0].row_count), 3);
+    assert(summary![0].first_seen !== null);
+    assert(summary![0].last_seen !== null);
+  } finally {
+    await testDbClient.from("inbox_events").delete().eq(
+      "source_channel_id",
+      channel,
+    );
+    teardown();
+  }
+});
+
+Deno.test("Recovery - Media-Only Event Skips Extraction and Keeps Its Attachment", async (): Promise<void> => {
+  const { testDbClient, originalFetch, teardown } = setupWorkerEnvironment();
+  const channel = "rec_media_only";
+  let openAiCalled = false;
+
+  Deno.env.set("WORKER_TIMEOUT_MS", "15000");
+  // Without a token the adapter skips the transfer entirely, which would make
+  // this test pass its no_action assertion while proving nothing about media.
+  Deno.env.set("TELEGRAM_BOT_TOKEN", "mock-bot-token");
+
+  // Strict mock: the local stack and Telegram are allowed, OpenAI is recorded
+  // rather than refused so the assertion below names the real failure ("we
+  // paid for an extraction") instead of surfacing as an opaque mock violation.
+  globalThis.fetch = (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const url = typeof input === "string"
+      ? input
+      : input instanceof URL
+      ? input.toString()
+      : input.url;
+
+    if (url.includes("127.0.0.1:54321") || url.includes("localhost:54321")) {
+      return originalFetch(input, init);
+    }
+    if (url.includes("api.openai.com")) {
+      openAiCalled = true;
+      return Promise.resolve(
+        new Response(
+          openAiResponsesPayload({
+            triage_category: "spam_or_noise",
+            urgency: "low",
+            lead_pain_point: null,
+            confidence_score: 0.1,
+            extracted_entities: {
+              estimated_budget: null,
+              estimated_timeline: null,
+              company_name: null,
+              technical_tags: [],
+              project_type: null,
+              is_recurring_revenue: null,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }
+    if (url.includes("api.telegram.org")) {
+      if (url.includes("/getFile")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ok: true,
+              result: { file_path: "voice/note.ogg" },
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.includes("/file/bot")) {
+        return Promise.resolve(
+          new Response("mock voice note", {
+            status: 200,
+            headers: { "Content-Type": "audio/ogg" },
+          }),
+        );
+      }
+    }
+    throw new Error(
+      `[Strict Mock Violation] Unhandled network call to: ${url}`,
+    );
+  };
+
+  try {
+    // A voice note posted with no caption: empty raw_payload is how the
+    // ingestion boundary reports "real event, no words in it".
+    const { error: seedError } = await testDbClient
+      .from("inbox_events")
+      .insert(
+        seedPayload(channel, [
+          { source_message_id: "mo_1", sync_status: "pending" },
+        ]).map((row) => ({
+          ...row,
+          raw_payload: "",
+          source_media_ref: "VOICE_FILE_ID",
+        })),
+      );
+    assertEquals(seedError, null);
+
+    const response = await WorkerRouter.fetch(wakeUpRequest());
+    assertEquals(response.status, 200);
+    if (activeBackgroundTask) await activeBackgroundTask;
+
+    const { data: rows } = await testDbClient
+      .from("inbox_events")
+      .select("sync_status, attachment_url, extracted_entities, intent")
+      .eq("source_channel_id", channel);
+
+    assertEquals(rows?.length, 1);
+    const row = rows![0];
+
+    // The point of the whole branch: no words means nothing to extract, so the
+    // request is never made. Previously this row reached OpenAI with a bare
+    // "[MEDIA ATTACHED]" marker as its entire input and was scored as noise.
+    assertEquals(
+      openAiCalled,
+      false,
+      "extraction was called for an event with no text",
+    );
+    assertEquals(row.sync_status, "no_action");
+    assertEquals(row.intent, null);
+
+    // The attachment is still transferred and addressable — that is what makes
+    // this different from discarding the event.
+    assert(
+      typeof row.attachment_url === "string" && row.attachment_url.length > 0,
+      "media-only event lost its attachment",
+    );
   } finally {
     await testDbClient.from("inbox_events").delete().eq(
       "source_channel_id",

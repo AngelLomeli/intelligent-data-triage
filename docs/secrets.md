@@ -44,6 +44,20 @@ few non-secret entries:
   no more than one, and the worker logs a warning saying so. Setting this below
   `WORKER_TIMEOUT_MS` is almost always accidental, and the most likely way in is
   raising `WORKER_TIMEOUT_MS` past `120000` without touching this.
+- `TELEGRAM_ALLOWED_CHAT_IDS` — optional; a comma-separated allowlist of
+  Telegram chat IDs this bot will accept traffic from (whitespace around entries
+  is ignored). **Unset or blank means open**, which is the pre-existing
+  behavior, so an upgrade cannot silently start refusing a working deployment's
+  traffic. Set it whenever the bot is not meant to be open: webhook
+  authentication proves a request came from Telegram, not that a given sender
+  may spend OpenAI budget, and an unlisted chat is refused before anything is
+  persisted or extracted. This is the only bound on _who_ can spend; it is not a
+  rate limit, and there is still no global daily extraction cap
+  ([ROADMAP.md](../ROADMAP.md)). One side effect to know about: only a `message`
+  carries a readable chat id, so with an allowlist set, message-less updates
+  (`callback_query`, `my_chat_member`, `poll_answer`) have no verifiable origin
+  and are refused rather than recorded — fail-closed by design, at the cost of
+  narrowing `inbox_unsupported_summary` to message-shaped traffic.
 - `TEST_SUPABASE_SERVICE_ROLE_KEY` — integration tests only; the local stack's
   service-role key (see [testing.md](testing.md)). Not a deployed secret.
 - `HUBSPOT_API_BASE_URL` — optional; defaults to

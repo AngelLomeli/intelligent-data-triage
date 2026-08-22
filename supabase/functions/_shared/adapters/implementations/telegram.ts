@@ -1,4 +1,4 @@
-import type { NormalizedEvent, SourceAdapter } from "../types.ts";
+import type { NormalizationResult, SourceAdapter } from "../types.ts";
 import JSONBig from "json-bigint";
 import { fetchWithRetry, logger, timingSafeEqual } from "$shared/utils.ts";
 
@@ -39,29 +39,101 @@ export interface TelegramMessage {
   date: number;
   text?: string;
   caption?: string;
+  media_group_id?: string;
   photo?: Array<
     { file_id: string; file_size?: number; width?: number; height?: number }
   >;
-  document?: {
-    file_id: string;
-    file_name?: string;
-    mime_type?: string;
-    file_size?: number;
-  };
+  document?: TelegramFile;
+  video?: TelegramFile;
+  voice?: TelegramFile;
+  audio?: TelegramFile;
+  animation?: TelegramFile;
+  video_note?: TelegramFile;
+}
+
+export interface TelegramFile {
+  file_id: string;
+  file_name?: string;
+  mime_type?: string;
+  file_size?: number;
 }
 
 export interface TelegramWebhookPayload {
+  /**
+   * Present on every Update object Telegram sends, and stable across
+   * redelivery of the same update. That makes it the only identity available
+   * for updates that carry no message — a callback_query or a my_chat_member
+   * has no message_id to key the idempotency constraint on.
+   */
+  update_id?: number | string;
   message?: TelegramMessage;
   edited_message?: TelegramMessage;
+  [key: string]: unknown;
 }
+
+/**
+ * Non-photo attachments, in the order they are checked. Telegram nests each
+ * under its own key with the same `file_id` shape, so coverage is a list, not
+ * a branch per type. `photo` is handled separately because it arrives as an
+ * array of resolutions rather than a single object.
+ */
+const MEDIA_KEYS = [
+  "document",
+  "video",
+  "voice",
+  "audio",
+  "animation",
+  "video_note",
+] as const;
+
+/**
+ * Update types this adapter recognizes but cannot turn into a work item. Listed
+ * explicitly so an unrecognized key is still reported by name rather than
+ * flattened into a single "other" bucket -- the point of persisting these is to
+ * learn which ones are worth supporting.
+ */
+const KNOWN_UPDATE_KEYS = [
+  "edited_message",
+  "channel_post",
+  "edited_channel_post",
+  "callback_query",
+  "inline_query",
+  "chosen_inline_result",
+  "my_chat_member",
+  "chat_member",
+  "chat_join_request",
+  "poll",
+  "poll_answer",
+  "message_reaction",
+  "message_reaction_count",
+  "shipping_query",
+  "pre_checkout_query",
+] as const;
+
+/** Cap on the body stored for an unsupported update. */
+const UNSUPPORTED_PAYLOAD_CAP = 4096;
 
 export class TelegramAdapter implements SourceAdapter {
   private webhookSecret: string;
   private botToken: string;
+  private allowedChatIds: Set<string>;
 
-  constructor(webhookSecret: string, botToken: string) {
+  /**
+   * @param allowedChatIds Chats this bot will accept traffic from. **Empty means
+   * open**, which is the pre-existing behavior and keeps upgrades from silently
+   * breaking a working deployment. Authentication proves a request came from
+   * Telegram; it says nothing about whether a given sender may spend OpenAI
+   * budget, and an open bot in a public group has no other bound on either
+   * extraction spend or table growth.
+   */
+  constructor(
+    webhookSecret: string,
+    botToken: string,
+    allowedChatIds: readonly string[] = [],
+  ) {
     this.webhookSecret = webhookSecret;
     this.botToken = botToken;
+    this.allowedChatIds = new Set(allowedChatIds);
   }
 
   authenticate(req: Request): boolean | Response {
@@ -91,17 +163,31 @@ export class TelegramAdapter implements SourceAdapter {
     });
   }
 
+  /**
+   * Identifies which update type a body carries, for the telemetry that
+   * decides what to support next. Returns the first recognized key, or the
+   * first non-`update_id` key so an update type newer than this list is still
+   * named rather than lumped into "other".
+   */
+  private static describeUpdate(payload: TelegramWebhookPayload): string {
+    for (const key of KNOWN_UPDATE_KEYS) {
+      if (payload[key]) return key;
+    }
+    const unknown = Object.keys(payload).find((k) => k !== "update_id");
+    return unknown ?? "empty_update";
+  }
+
   // Nothing to await here: the body arrives whole and parses in-process. The
   // contract stays async so an adapter needing I/O to normalize can implement it.
   // deno-lint-ignore require-await
-  async normalizePayload(rawBody: string): Promise<NormalizedEvent | null> {
+  async normalizePayload(rawBody: string): Promise<NormalizationResult> {
     if (!rawBody) {
       logger({
         level: "info",
         service: "TelegramAdapter",
         message: "Empty request encountered. Ignore.",
       });
-      return null;
+      return { kind: "discard", reason: "empty_body" };
     }
 
     let payload: TelegramWebhookPayload;
@@ -117,15 +203,76 @@ export class TelegramAdapter implements SourceAdapter {
         message: errorInstance.message,
         context: { stack: errorInstance.stack },
       });
-      return null;
+      return { kind: "discard", reason: "unparseable_body" };
+    }
+
+    if (typeof payload !== "object" || payload === null) {
+      return { kind: "discard", reason: "unparseable_body" };
     }
 
     const message = payload.message;
-    if (
-      !message ||
-      (!message.text && !message.caption && !message.photo && !message.document)
-    ) {
-      return null;
+
+    // The allowlist gates before anything is persisted, not after. Once every
+    // update becomes a row, an open bot facing a public group is unbounded
+    // table growth as well as unbounded extraction spend -- persisting hostile
+    // traffic to make it observable would hand an attacker the write amplifier.
+    //
+    // Note the deliberate consequence: only `message` carries a chat we can
+    // read, so once an allowlist is configured a message-less update
+    // (callback_query, my_chat_member, poll_answer) has no verifiable origin
+    // and is refused rather than recorded. That is fail-closed on purpose --
+    // the cost is that enabling the allowlist narrows what
+    // inbox_unsupported_summary can see to message-shaped traffic.
+    const channelId = message?.chat?.id ?? null;
+    if (this.allowedChatIds.size > 0) {
+      const asString = channelId === null ? null : channelId.toString();
+      if (!asString || !this.allowedChatIds.has(asString)) {
+        logger({
+          level: "warn",
+          service: "TelegramAdapter",
+          message: "Update refused: chat is not on the allowlist.",
+          context: { channelId: asString },
+        });
+        return { kind: "discard", reason: "chat_not_allowlisted" };
+      }
+    }
+
+    // Identity for an update carrying no message. Telegram guarantees
+    // update_id on every Update and reuses it on redelivery, so this keeps the
+    // (channel, message) idempotency constraint meaningful for rows that have
+    // no message_id of their own. The `update:` prefix cannot collide with a
+    // real message_id, which is always numeric.
+    const updateId = payload.update_id;
+    const unsupported = (reason: string): NormalizationResult => {
+      if (updateId === undefined || updateId === null) {
+        // Without a stable key a retry would insert a second row on every
+        // redelivery, so this is the one recognized-but-unrecordable case.
+        logger({
+          level: "warn",
+          service: "TelegramAdapter",
+          message: "Unsupported update carries no update_id; cannot record it.",
+          context: { reason },
+        });
+        return { kind: "discard", reason: "unsupported_without_update_id" };
+      }
+      return {
+        kind: "record",
+        reason,
+        event: {
+          source_actor_id: "unknown",
+          source_channel_id: channelId === null ? "unknown" : `${channelId}`,
+          source_message_id: `update:${updateId}`,
+          source_actor_name: "unknown",
+          raw_payload: rawBody.slice(0, UNSUPPORTED_PAYLOAD_CAP),
+          source_media_ref: null,
+        },
+      };
+    };
+
+    if (!message) {
+      return unsupported(
+        `unsupported_update_type:${TelegramAdapter.describeUpdate(payload)}`,
+      );
     }
 
     const isStringOrNumber = (val: unknown): boolean =>
@@ -140,7 +287,7 @@ export class TelegramAdapter implements SourceAdapter {
         service: "TelegramAdapter",
         message: "Missing required Telegram message identity fields.",
       });
-      return null;
+      return unsupported("malformed_message_identity");
     }
 
     const source_actor_id = message.from!.id.toString();
@@ -165,36 +312,63 @@ export class TelegramAdapter implements SourceAdapter {
     const source_actor_name = username || nativeName ||
       `unknown_user_${source_actor_id}`;
 
+    // Photo first: it arrives as an array of resolutions and the last entry is
+    // the largest. Everything else is a single object under its own key, so a
+    // video or voice note is now carried rather than dropped -- previously
+    // source_media_ref was only ever set from photo/document, so a captioned
+    // video synced its text to the CRM and lost the video with no log line.
     let source_media_ref: string | null = null;
+    let mediaFileName: string | null = null;
     if (Array.isArray(message.photo) && message.photo.length > 0) {
       const lastPhoto = message.photo[message.photo.length - 1];
       if (typeof lastPhoto?.file_id === "string") {
         source_media_ref = lastPhoto.file_id;
       }
-    } else if (
-      message.document && typeof message.document.file_id === "string"
-    ) {
-      source_media_ref = message.document.file_id;
-    }
-
-    let raw_payload = text || caption;
-    if (source_media_ref) {
-      if (typeof message.document?.file_name === "string") {
-        raw_payload =
-          `[MEDIA ATTACHED: ${message.document.file_name}] ${raw_payload}`
-            .trim();
-      } else {
-        raw_payload = `[MEDIA ATTACHED] ${raw_payload}`.trim();
+    } else {
+      for (const key of MEDIA_KEYS) {
+        const candidate = message[key];
+        if (candidate && typeof candidate.file_id === "string") {
+          source_media_ref = candidate.file_id;
+          mediaFileName = typeof candidate.file_name === "string"
+            ? candidate.file_name
+            : null;
+          break;
+        }
       }
     }
 
+    const humanText = text || caption;
+
+    // Neither words nor an attachment: a sticker, a location, a poll, or a
+    // service message like a member joining. Recognized, but there is nothing
+    // to enrich, so it becomes a terminal row rather than a silent 200.
+    if (!humanText && !source_media_ref) {
+      return unsupported("unsupported_message_content");
+    }
+
+    // The marker gives the cognitive layer context that words alone would not
+    // carry -- but only when there are words. A media-only message keeps an
+    // empty raw_payload, which is the signal the worker uses to skip extraction
+    // entirely instead of paying for a request whose whole input is a marker.
+    let raw_payload = "";
+    if (humanText) {
+      raw_payload = source_media_ref
+        ? (mediaFileName
+          ? `[MEDIA ATTACHED: ${mediaFileName}] ${humanText}`
+          : `[MEDIA ATTACHED] ${humanText}`).trim()
+        : humanText;
+    }
+
     return {
-      source_actor_id,
-      source_channel_id,
-      source_message_id,
-      source_actor_name,
-      raw_payload,
-      source_media_ref,
+      kind: "process",
+      event: {
+        source_actor_id,
+        source_channel_id,
+        source_message_id,
+        source_actor_name,
+        raw_payload,
+        source_media_ref,
+      },
     };
   }
 

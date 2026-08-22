@@ -167,6 +167,49 @@ async function processAndEnrichEvent(
       message: `Starting enrichment for row ${rowId}.`,
     });
 
+    // A media-only message -- a photo or voice note posted with no caption --
+    // is a real event whose attachment is worth keeping, but it has no words
+    // for the cognitive layer to read. Extraction here would spend a request to
+    // be told there was nothing to extract, then score the result as noise. So
+    // transfer the media, record it on the row, and finish without an
+    // extraction or a destination record.
+    if (!event.raw_payload.trim()) {
+      let attachmentUrl: string | null = meta.attachmentUrl;
+      if (event.source_media_ref && !attachmentUrl) {
+        attachmentUrl = await processMedia(
+          supabaseAdmin,
+          source,
+          event.source_media_ref,
+          rowId,
+          config.environment,
+          signal,
+        );
+      }
+      if (signal.aborted) return;
+
+      const { error: mediaOnlyError } = await supabaseAdmin
+        .from("inbox_events")
+        .update({ sync_status: "no_action", attachment_url: attachmentUrl })
+        .eq("id", rowId)
+        .eq("sync_status", "processing");
+
+      if (mediaOnlyError) {
+        throw new Error(
+          `Media-only update failed: ${
+            mediaOnlyError.message ?? JSON.stringify(mediaOnlyError)
+          }`,
+        );
+      }
+
+      logger({
+        level: "info",
+        service: "Event_Worker",
+        message:
+          `Completed row ${rowId} with status no_action (media only, no extraction).`,
+      });
+      return;
+    }
+
     let extraction: LeadExtraction;
 
     // A matching schema_version alone is not proof of shape: the column is

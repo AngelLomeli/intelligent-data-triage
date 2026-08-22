@@ -4,45 +4,85 @@ This is the reference implementation of IDTP: a database-native inbox pipeline
 demonstrated end-to-end with Telegram (source), OpenAI (cognitive), and HubSpot
 (destination) adapters. The near-term direction:
 
-## Source coverage & ingest accountability
+## Album grouping
 
-**The largest open gap, and the recommended next release.** Everything else on
-this page is an improvement; this one is active data loss.
+**The remaining piece of ingest coverage, and the recommended next release.**
+The accountability work below closed the silent-loss half of this; what is left
+is the part that was always the hard part.
 
-`TelegramAdapter.normalizePayload` reads only `payload.message`, and only
-accepts a message carrying `text`, `caption`, `photo`, or `document`. The
-consequences are all silent:
+`media_group_id` is now carried on the parsed message but nothing groups by it.
+Telegram delivers an album as N separate updates, typically with the caption on
+only the first, so one album still becomes N rows: each pays for its own OpenAI
+extraction, the caption-less siblings now land in `no_action` with their media
+stored rather than being scored as noise, and no single CRM record carries the
+whole post. The idempotency key (`source_channel_id`, `source_message_id`) is
+per-message, which is the wrong granularity for what a user experiences as one
+lead.
 
-- A **video, voice, audio, animation, or video_note message with a caption** is
-  ingested, but `source_media_ref` only ever gets set from `photo` or `document`
-  — so the text syncs to the CRM and the media disappears with no log line.
-- The **same message without a caption** fails the content filter entirely: HTTP
-  200, no row, no trace.
-- **`media_group_id` appears nowhere in the codebase.** Telegram delivers an
-  album as N separate updates, typically with the caption on only the first. So
-  one album becomes N rows: each pays for its own OpenAI extraction, the
-  caption-less siblings score as noise and land in `ignored`, and their
-  attachments never reach the CRM. The idempotency key (`source_channel_id`,
-  `source_message_id`) is per-message, which is the wrong granularity for what a
-  user experiences as one lead.
-- `edited_message` is declared in the payload interface and never read.
-- Every other update type — `callback_query`, `channel_post`, `my_chat_member`,
-  reactions, polls — is silently 200'd.
+This is genuinely harder than the rest of ingest coverage, which is why it was
+deliberately deferred rather than rushed in alongside it:
 
-The compounding problem is that **nothing unsupported is persisted**. The
-ingestion boundary returns `{"success": true, "note": "Ignored event"}` and
-writes no row, so the loss is both unmeasurable and unrecoverable: unlike a
-dead-lettered row, there is nothing to redrive. This also violates the project's
-own rule (`.agents/AGENTS.md`: "avoid deleting rows; use terminal states for
-accurate observability") at the one hop where it is not currently applied.
+- **Telegram sends no "album complete" signal.** Grouping needs a debounce
+  window, which means a row can no longer be processed the moment it arrives — a
+  real change to the claim path, not just the adapter.
+- **The idempotency key has to become coarser** for grouped rows without
+  breaking the per-message uniqueness the rest of the pipeline depends on.
+- **Partial albums have to be handled.** If the debounce fires before every
+  sibling arrives, the group must either be extended or reconciled later.
 
-The cheap enabling fix is to persist every authenticated inbound update as a
-terminal row — an `unsupported` state, or `ignored` with a reason — before
-extending coverage. That converts unrecoverable loss into recoverable loss and
-produces the telemetry to decide which update types are actually worth
-supporting, rather than guessing. Media coverage and `media_group_id` grouping
-build on top of it; album grouping is the genuinely hard part, because Telegram
-sends no "album complete" signal and grouping therefore needs a debounce.
+The telemetry to size this now exists: `inbox_unsupported_summary` and a
+`media_group_id`-aware query over `inbox_events` show how common albums actually
+are in a given deployment, so the debounce window can be chosen from data.
+
+### Resolved: unsupported updates were dropped without a trace
+
+`TelegramAdapter.normalizePayload` read only `payload.message` and accepted only
+a message carrying `text`, `caption`, `photo`, or `document`. Everything else —
+`edited_message`, `callback_query`, `channel_post`, `my_chat_member`, reactions,
+polls, and any message whose content it could not represent — was answered with
+`{"success": true, "note": "Ignored event"}` and no row. The loss was therefore
+both unmeasurable and unrecoverable: unlike a dead-lettered row there was
+nothing to count and nothing to redrive. It also violated the project's own rule
+(`.agents/AGENTS.md`: "avoid deleting rows; use terminal states for accurate
+observability") at the one hop where it was not applied, and contradicted
+`README.md`'s claim that every inbound webhook became a durable record.
+
+The fix is an `unsupported` terminal state written by the ingestion boundary and
+never by the worker, plus a `NormalizationResult` contract that forces an
+adapter to distinguish "I cannot process this" (`record`) from "there is nothing
+here" (`discard`) — collapsing both into `null` is what made the loss silent in
+the first place. Identity for updates with no `message_id` comes from Telegram's
+`update_id`, which is present on every Update and stable across redelivery, so
+the idempotency constraint still holds. `inbox_unsupported_summary` groups the
+result by reason so coverage is prioritized by volume rather than guesswork.
+
+Three things had to move with it, each of which would have quietly broken:
+
+- **The insert trigger became conditional**
+  (`when new.sync_status = 'pending'`). It fired for every insert, which was
+  correct only while every insert was claimable; an unsupported row would
+  otherwise have woken an isolate to find an empty queue, once per junk update.
+- **Retention had to cover the new state.** `redact_expired_payloads` listed the
+  three finished states explicitly, so the state added to make loss visible
+  would have become the state retaining the most personal data forever.
+- **The health view enumerates states explicitly**, so a state missing from its
+  `VALUES` list is invisible in the one place an operator looks.
+
+Media coverage came with it: `video`, `voice`, `audio`, `animation` and
+`video_note` now set `source_media_ref`, so a captioned video no longer syncs
+its caption to the CRM while dropping the video with no log line.
+
+### Resolved: media-only messages paid for an extraction that read a marker
+
+A caption-less photo built `raw_payload` as the literal string
+`[MEDIA ATTACHED]` and sent that to OpenAI as the entire input, which cost a
+real request per media-only post and reliably scored as noise — so the event
+landed in `ignored` and its attachment was never transferred. `raw_payload` is
+now empty when there is no human text, and the worker treats empty as "nothing
+to extract": it transfers the attachment, records `attachment_url`, and finishes
+the row in `no_action` without a cognitive or destination call. Pinned by an
+integration test that fails against the previous worker with "extraction was
+called for an event with no text".
 
 ## Queue dispatch → pgmq
 
@@ -198,16 +238,29 @@ dead-letter queue (`array_agg` over zero rows is null); it is now two overloads,
 and the targeted one needs no null handling because `id = any(null)` and
 `id = any('{}')` both select nothing.
 
-### Open: no rate limit on the uncredentialed Telegram→OpenAI path
+### Open: no rate limit or daily cap on the Telegram→OpenAI path
 
 Telegram webhook auth (the shared secret token) proves a request came from
-Telegram, not that a given sender is authorized to spend OpenAI budget. The only
-cost bound today is per-call input truncation — there is no per-sender rate
-limit and no global daily extraction budget, so an open bot facing a public
-group is one enthusiastic (or malicious) sender away from an unbounded OpenAI
-bill. Pre-GA, add per-sender rate limiting and a global daily extraction cap; if
-the bot isn't meant to be open, an allowlist of permitted Telegram chat IDs is
-the stronger fix.
+Telegram, not that a given sender is authorized to spend OpenAI budget.
+
+`TELEGRAM_ALLOWED_CHAT_IDS` now closes the strongest version of this for a bot
+that is not meant to be open: an unlisted chat is refused at the boundary before
+anything is persisted or extracted. **It is unset by default**, because
+defaulting it closed would silently break every existing deployment on upgrade —
+so a deployment that has not set it is still open.
+
+Two bounds are still missing, and both matter for a bot that _is_ meant to face
+a public group:
+
+- **No per-sender rate limit.** An allowlisted chat can still contain one
+  enthusiastic (or malicious) sender, and nothing throttles them.
+- **No global daily extraction cap.** The only remaining cost bound is per-call
+  input truncation (`text.slice(0, 10000)` in the OpenAI adapter), which caps
+  the cost of a single extraction at roughly 2,500 input tokens but says nothing
+  about how many extractions happen.
+
+The media-only change removes one class of waste here — a caption-less photo no
+longer buys an extraction — but that is a side effect, not a bound.
 
 ### Open: Storage attachments have no retention
 
