@@ -27,15 +27,25 @@ the operational footprint small by relying only on PostgreSQL and Supabase
 primitives while still providing durable ingestion, retry handling, idempotency,
 and crash recovery.
 
-Rather than introducing a dedicated message broker, IDTP stores every inbound
-webhook as a durable inbox record in PostgreSQL. Each record progresses through
-a state machine (pending → processing → synced, failed, ignored, no_action, or
-dead_letter). Records remain durable in the inbox throughout their lifecycle.
-Failed and stale `processing` records are periodically reclaimed by the recovery
-loop, providing broker-like retry semantics while keeping the architecture
-entirely database-native. A record that exhausts its attempt budget lands in
-`dead_letter`, where it is visible in `inbox_dead_letters` and replayable with
-`redrive_dead_letters()` rather than disappearing into an ambiguous `failed`.
+Rather than introducing a dedicated message broker, IDTP stores each supported
+inbound message as a durable inbox record in PostgreSQL. Each record progresses
+through a state machine (pending → processing → synced, failed, ignored,
+no_action, or dead_letter). Records remain durable in the inbox throughout their
+lifecycle. Failed and stale `processing` records are periodically reclaimed by
+the recovery loop, providing broker-like retry semantics while keeping the
+architecture entirely database-native. A record that exhausts its attempt budget
+lands in `dead_letter`, where it is visible in `inbox_dead_letters` and
+replayable with `redrive_dead_letters()` rather than disappearing into an
+ambiguous `failed`.
+
+> **Known limitation — "supported" is load-bearing in that sentence.** The
+> Telegram adapter persists a message only if it carries text, a caption, a
+> photo, or a document. Every other update — a video or voice note without a
+> caption, an album's caption-less siblings, edits, callbacks, channel posts —
+> is acknowledged with HTTP 200 and **no row written**, so it is neither
+> delivered nor recoverable. The durability guarantee above begins once a record
+> exists; this is the one hop where that is not yet true. Closing it is the next
+> planned release — see [ROADMAP.md](ROADMAP.md).
 
 ```text
   Telegram

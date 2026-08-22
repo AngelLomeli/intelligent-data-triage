@@ -349,11 +349,13 @@ _which_ rows are claimed, not the order `RETURNING` emits them; the worker
 processes a batch concurrently and does not depend on order. Pinned by an
 integration test that seeds rows whose `created_at` order is the reverse of
 their insertion order and asserts the oldest are claimed first (verified failing
-against the previous implementation). The DLQ sweep in the base migration has a
-milder, self-limiting cousin of this (its `LIMIT 10` requeue is also unordered),
-but requeued rows leave the stale predicate immediately and rows exit at
-`retry_count = 5`, so it cannot starve a row the way an unordered claim could;
-left as-is to keep this change scoped to the claim.
+against the previous implementation). The DLQ sweep in the base migration had a
+milder cousin of this (its `LIMIT 10` requeue was also unordered), judged
+self-limiting at the time and left as-is to keep that change scoped to the
+claim. **That judgment was wrong**, and the sweep has since been rewritten — see
+"Resolved: exhausted rows died invisibly" above. The reasoning assumed requeued
+rows leave the stale predicate immediately, which stops holding once the worker
+falls behind and unclaimed rows re-enter the predicate every five minutes.
 
 ### Resolved: functions config could not be type-checked
 
