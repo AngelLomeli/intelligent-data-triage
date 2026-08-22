@@ -45,6 +45,7 @@ type AppConfig = {
   environment: string;
   internalWebhookSecret: string;
   workerTimeoutMs: number;
+  drainBudgetMs: number;
   supabaseUrl: string;
   supabaseServiceRoleKey: string;
   telegramBotWebhookSecret: string;
@@ -65,6 +66,7 @@ function getConfig(): AppConfig {
     environment: Deno.env.get("ENVIRONMENT") ?? "development",
     internalWebhookSecret: Deno.env.get("INTERNAL_WEBHOOK_SECRET") ?? "",
     workerTimeoutMs: CONFIG.WORKER_TIMEOUT_MS,
+    drainBudgetMs: CONFIG.DRAIN_BUDGET_MS,
     supabaseUrl: Deno.env.get("SUPABASE_URL") ?? "",
     supabaseServiceRoleKey: Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "",
     telegramBotWebhookSecret: Deno.env.get("TELEGRAM_BOT_WEBHOOK_SECRET") ?? "",
@@ -363,6 +365,140 @@ async function processAndEnrichEvent(
   }
 }
 
+/**
+ * Processes one claimed batch concurrently and returns how many rows it
+ * handled. Extracted from the fetch handler so the drain loop around it stays
+ * readable; the body is unchanged.
+ *
+ * Every row catches its own failures, so this resolves even when individual
+ * rows fail. It throws only if the claim itself could not be issued.
+ */
+async function processClaimedBatch(
+  supabaseAdmin: SupabaseClient<Database>,
+  events: Tables<"inbox_events">[],
+  config: AppConfig,
+  source: SourceAdapter,
+  cognitive: CognitiveAdapter<LeadExtraction>,
+  destination: DestinationAdapter<LeadExtraction>,
+): Promise<void> {
+  const settled = await Promise.allSettled(
+    events.map(async (dbEvent: Tables<"inbox_events">) => {
+      const event: NormalizedEvent = {
+        source_actor_id: dbEvent.source_actor_id,
+        source_channel_id: dbEvent.source_channel_id,
+        source_message_id: dbEvent.source_message_id,
+        source_actor_name: dbEvent.source_actor_name ??
+          `unknown_user_${dbEvent.source_actor_id}`,
+        raw_payload: dbEvent.raw_payload,
+        source_media_ref: dbEvent.source_media_ref,
+      };
+
+      // The Json column can legitimately hold a string, array, or
+      // scalar; only a plain object is a candidate cache entry.
+      const rawEntities = dbEvent.extracted_entities;
+      const meta: EventMeta = {
+        extractedEntities:
+          typeof rawEntities === "object" && rawEntities !== null &&
+            !Array.isArray(rawEntities)
+            ? rawEntities as Record<string, unknown>
+            : null,
+        attachmentUrl: dbEvent.attachment_url,
+      };
+
+      // The controller lets the timeout actually cancel in-flight
+      // network calls instead of merely abandoning them: a warm
+      // isolate keeps abandoned promises alive, and they would
+      // otherwise complete side effects (HubSpot creates, row
+      // updates) for a row already marked failed.
+      const abortController = new AbortController();
+
+      try {
+        await withTimeout(
+          processAndEnrichEvent(
+            supabaseAdmin,
+            dbEvent.id,
+            event,
+            meta,
+            config,
+            source,
+            cognitive,
+            destination,
+            abortController.signal,
+          ),
+          config.workerTimeoutMs,
+          abortController,
+        );
+      } catch (err: unknown) {
+        const isTimeout = err instanceof Error &&
+          err.message === DB_TIMEOUT_ERROR;
+        const errMessage = err instanceof Error ? err.message : String(err);
+        const syncError = isTimeout
+          ? "Worker execution timed out to prevent hard termination."
+          : `Worker pipeline crashed unexpectedly: ${errMessage}`;
+
+        logger({
+          level: "error",
+          service: "Worker_Lifecycle",
+          message: `Row ${dbEvent.id} failed: ${syncError}`,
+        });
+
+        // Attempt accounting happens in claim_pending_events (the
+        // claim already incremented retry_count for this attempt);
+        // incrementing here as well would double-count.
+        //
+        // This is the last-resort write: every other failure path
+        // funnels here. supabase-js reports errors in-band, so
+        // leaving it unchecked made this the one path in the system
+        // that could fail without a trace -- the row would sit in
+        // 'processing' until the stale sweep reclaimed it, with only
+        // the line above to suggest anything had happened.
+        // Compare-and-set on 'processing', matching the continuation's
+        // own writes: whichever path moves the row out of 'processing'
+        // first wins, and neither can clobber the other's terminal
+        // state. In the timeout race this bars a just-completed
+        // continuation write from being overwritten with 'failed'.
+        const { error: failureWriteError } = await supabaseAdmin
+          .from("inbox_events")
+          .update({
+            sync_status: "failed",
+            sync_error_log: syncError,
+          })
+          .eq("id", dbEvent.id)
+          .eq("sync_status", "processing");
+
+        if (failureWriteError) {
+          logger({
+            level: "error",
+            service: "Worker_Lifecycle",
+            message:
+              `Failed to record failure for row ${dbEvent.id}; it stays 'processing' until the recovery sweep reclaims it.`,
+            context: {
+              rowId: dbEvent.id,
+              attemptedError: syncError,
+              writeError: failureWriteError,
+            },
+          });
+        }
+      }
+    }),
+  );
+  // Each callback catches its own failures, but the failure write
+  // inside that catch can itself reject — and that rejection would
+  // otherwise vanish without a log line.
+  for (const [i, result] of settled.entries()) {
+    if (result.status === "rejected") {
+      logger({
+        level: "error",
+        service: "Worker_Lifecycle",
+        message: `Event handler for row ${
+          events[i].id
+        } rejected outside its own error handling.`,
+        context: { reason: String(result.reason) },
+      });
+    }
+  }
+}
+
 export default {
   async fetch(req: Request) {
     if (req.method !== "POST") {
@@ -452,144 +588,91 @@ export default {
       EdgeRuntime.waitUntil(
         (async () => {
           try {
-            const { data: events, error: claimError } = await supabaseAdmin.rpc(
-              "claim_pending_events",
-              {
-                batch_size: CONFIG.MAX_BATCH_SIZE,
-              },
-            );
+            // One wake-up drains as much of the queue as its budget allows.
+            // The ping carries no row ids and the sweeper sends exactly one
+            // per run, so with a single claim per invocation the recovery rate
+            // was set by the cron interval rather than by how fast the worker
+            // could work: a backlog cleared at ~5 rows per 5-minute sweep no
+            // matter how idle the worker was.
+            const drainDeadline = Date.now() + config.drainBudgetMs;
+            let batches = 0;
+            let claimed = 0;
 
-            if (claimError) throw claimError;
-
-            if (!events || events.length === 0) {
-              return;
+            // A budget too small to fit a single row would otherwise fail the
+            // check below before the first claim, and the worker would answer
+            // every wake-up by doing nothing at all -- rows piling up in
+            // 'pending' while the sweep re-pings a worker that has silently
+            // opted out. That is reachable by raising WORKER_TIMEOUT_MS past
+            // the drain default without touching WORKER_DRAIN_BUDGET_MS, so it
+            // is a misconfiguration an upgrade can walk into. Say so.
+            if (config.drainBudgetMs < config.workerTimeoutMs) {
+              logger({
+                level: "warn",
+                service: "Worker_Lifecycle",
+                message:
+                  "WORKER_DRAIN_BUDGET_MS is below WORKER_TIMEOUT_MS; draining one batch per wake-up only. Raise the drain budget to clear backlogs in a single isolate.",
+                context: {
+                  drainBudgetMs: config.drainBudgetMs,
+                  workerTimeoutMs: config.workerTimeoutMs,
+                },
+              });
             }
 
-            logger({
-              level: "info",
-              service: "Worker_Lifecycle",
-              message:
-                `Claimed ${events.length} events. Beginning batch processing.`,
-            });
-
-            const settled = await Promise.allSettled(
-              events.map(async (dbEvent: Tables<"inbox_events">) => {
-                const event: NormalizedEvent = {
-                  source_actor_id: dbEvent.source_actor_id,
-                  source_channel_id: dbEvent.source_channel_id,
-                  source_message_id: dbEvent.source_message_id,
-                  source_actor_name: dbEvent.source_actor_name ??
-                    `unknown_user_${dbEvent.source_actor_id}`,
-                  raw_payload: dbEvent.raw_payload,
-                  source_media_ref: dbEvent.source_media_ref,
-                };
-
-                // The Json column can legitimately hold a string, array, or
-                // scalar; only a plain object is a candidate cache entry.
-                const rawEntities = dbEvent.extracted_entities;
-                const meta: EventMeta = {
-                  extractedEntities:
-                    typeof rawEntities === "object" && rawEntities !== null &&
-                      !Array.isArray(rawEntities)
-                      ? rawEntities as Record<string, unknown>
-                      : null,
-                  attachmentUrl: dbEvent.attachment_url,
-                };
-
-                // The controller lets the timeout actually cancel in-flight
-                // network calls instead of merely abandoning them: a warm
-                // isolate keeps abandoned promises alive, and they would
-                // otherwise complete side effects (HubSpot creates, row
-                // updates) for a row already marked failed.
-                const abortController = new AbortController();
-
-                try {
-                  await withTimeout(
-                    processAndEnrichEvent(
-                      supabaseAdmin,
-                      dbEvent.id,
-                      event,
-                      meta,
-                      config,
-                      sourceAdapter,
-                      cognitiveAdapter,
-                      destinationAdapter,
-                      abortController.signal,
-                    ),
-                    config.workerTimeoutMs,
-                    abortController,
-                  );
-                } catch (err: unknown) {
-                  const isTimeout = err instanceof Error &&
-                    err.message === DB_TIMEOUT_ERROR;
-                  const errMessage = err instanceof Error
-                    ? err.message
-                    : String(err);
-                  const syncError = isTimeout
-                    ? "Worker execution timed out to prevent hard termination."
-                    : `Worker pipeline crashed unexpectedly: ${errMessage}`;
-
-                  logger({
-                    level: "error",
-                    service: "Worker_Lifecycle",
-                    message: `Row ${dbEvent.id} failed: ${syncError}`,
-                  });
-
-                  // Attempt accounting happens in claim_pending_events (the
-                  // claim already incremented retry_count for this attempt);
-                  // incrementing here as well would double-count.
-                  //
-                  // This is the last-resort write: every other failure path
-                  // funnels here. supabase-js reports errors in-band, so
-                  // leaving it unchecked made this the one path in the system
-                  // that could fail without a trace -- the row would sit in
-                  // 'processing' until the stale sweep reclaimed it, with only
-                  // the line above to suggest anything had happened.
-                  // Compare-and-set on 'processing', matching the continuation's
-                  // own writes: whichever path moves the row out of 'processing'
-                  // first wins, and neither can clobber the other's terminal
-                  // state. In the timeout race this bars a just-completed
-                  // continuation write from being overwritten with 'failed'.
-                  const { error: failureWriteError } = await supabaseAdmin
-                    .from("inbox_events")
-                    .update({
-                      sync_status: "failed",
-                      sync_error_log: syncError,
-                    })
-                    .eq("id", dbEvent.id)
-                    .eq("sync_status", "processing");
-
-                  if (failureWriteError) {
-                    logger({
-                      level: "error",
-                      service: "Worker_Lifecycle",
-                      message:
-                        `Failed to record failure for row ${dbEvent.id}; it stays 'processing' until the recovery sweep reclaims it.`,
-                      context: {
-                        rowId: dbEvent.id,
-                        attemptedError: syncError,
-                        writeError: failureWriteError,
-                      },
-                    });
-                  }
-                }
-              }),
-            );
-            // Each callback catches its own failures, but the failure write
-            // inside that catch can itself reject — and that rejection would
-            // otherwise vanish without a log line.
-            for (const [i, result] of settled.entries()) {
-              if (result.status === "rejected") {
+            do {
+              // Only start another batch if a full-budget row still fits. This
+              // keeps WORKER_TIMEOUT_MS meaning exactly what it meant before --
+              // a per-row budget -- rather than silently becoming a share of a
+              // batch budget.
+              //
+              // Guarded on `batches > 0` so the first batch always runs. The
+              // floor matters: one batch per wake-up is precisely the old
+              // behavior, so however the budget is set, this change can only
+              // add draining and never subtract it.
+              if (
+                batches > 0 &&
+                Date.now() + config.workerTimeoutMs > drainDeadline
+              ) {
                 logger({
-                  level: "error",
+                  level: "info",
                   service: "Worker_Lifecycle",
-                  message: `Event handler for row ${
-                    events[i].id
-                  } rejected outside its own error handling.`,
-                  context: { reason: String(result.reason) },
+                  message:
+                    "Drain budget exhausted; the recovery sweep will re-ping for the remainder.",
+                  context: { batches },
                 });
+                break;
               }
-            }
+
+              const { data: events, error: claimError } = await supabaseAdmin
+                .rpc("claim_pending_events", {
+                  batch_size: CONFIG.MAX_BATCH_SIZE,
+                });
+
+              if (claimError) throw claimError;
+
+              if (!events || events.length === 0) break;
+              claimed = events.length;
+              batches++;
+
+              logger({
+                level: "info",
+                service: "Worker_Lifecycle",
+                message:
+                  `Claimed ${claimed} events. Beginning batch processing.`,
+                context: { batch: batches },
+              });
+
+              await processClaimedBatch(
+                supabaseAdmin,
+                events,
+                config,
+                sourceAdapter,
+                cognitiveAdapter,
+                destinationAdapter,
+              );
+              // A partial batch means the queue is drained; only a full one
+              // implies there may be more waiting. This makes the loop
+              // self-limiting -- it cannot spin on an empty queue.
+            } while (claimed === CONFIG.MAX_BATCH_SIZE);
           } catch (criticalError) {
             logger({
               level: "error",

@@ -8,10 +8,18 @@
 > **Status note:** This analysis was written against the original Phase 1
 > design, which included a `FOR EACH ROW` update trigger on requeue. The
 > remediation described in the Verdict has since been implemented: the current
-> migration (`20260726184032_setup_intelligent_data_triage.sql`) has no update
-> trigger, and the `pg_cron` sweeper calls `invoke_worker_webhook()` exactly
-> once per swept batch. The analysis is preserved because the reasoning is the
-> point.
+> schema has no update trigger, and the `pg_cron` sweeper calls
+> `invoke_worker_webhook()` exactly once per swept batch. The analysis is
+> preserved because the reasoning is the point.
+>
+> Two things have changed since, both of which sharpen rather than contradict
+> the conclusion. The sweep now lives in `public.sweep_stale_events()` and
+> promotes attempt-exhausted rows to a `dead_letter` terminal state instead of
+> leaving them ambiguous in `failed`. And the worker drains in a loop rather
+> than claiming one batch per wake-up — which matters here because it relocates
+> recovery throughput out of the dispatch layer entirely: the ping frequency no
+> longer bounds how fast a backlog clears, so "how the worker gets woken up" is
+> now a latency question rather than a throughput one.
 
 ## What We Built
 
@@ -184,11 +192,20 @@ zero-event-loss SLA guarantees are required, the migration path is:
 1. Drop all `pg_net` triggers
 2. Keep `pg_cron` as the sole dispatch mechanism (poll-only model), OR
 3. Introduce Debezium/Kafka — or, staying within Supabase primitives, move the
-   inbox to Supabase Queues (`pgmq`), which provides visibility timeouts and
-   built-in retry accounting — and let the worker consume from a queue instead
-   of being HTTP-pinged
+   inbox to Supabase Queues (`pgmq`), which provides visibility timeouts and a
+   `read_ct` counter — and let the worker consume from a queue instead of being
+   HTTP-pinged
 
 Critically, **options 1 and 2 require zero changes to the worker's internal
 logic.** The `claim_pending_events` RPC, the `Promise.allSettled` batch, the
 `withTimeout` guard—all of it stays exactly as-is. The only thing that changes
 is _how the worker gets woken up_.
+
+> **Correction on option 3.** An earlier draft of this section credited pgmq
+> with "built-in retry accounting", which overstates it. `pgmq.read` increments
+> `read_ct` but claims on `where vt <= clock_timestamp()` with no predicate on
+> it, so nothing bounds redelivery — a poison message is redelivered forever
+> until a consumer explicitly archives it, and pgmq ships no dead-lettering of
+> any kind. The attempt cap and `dead_letter` promotion this pipeline has would
+> have to be rebuilt on top of pgmq rather than inherited from it. The scoping
+> note in [ROADMAP.md](../ROADMAP.md) works through the rest of the delta.

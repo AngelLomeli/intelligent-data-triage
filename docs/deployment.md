@@ -106,6 +106,37 @@ supabase link --project-ref <your-project-ref>
 supabase db push
 ```
 
+This schedules two `pg_cron` jobs. Confirm both after pushing:
+
+```sql
+select jobname, schedule from cron.job;
+```
+
+- `requeue_stale_events` (every 5 minutes) — the recovery sweep. It requeues
+  stale rows and promotes attempt-exhausted ones to `dead_letter`.
+- `redact_expired_payloads` (daily, 03:17 UTC) — **retention, and it destroys
+  data by design.** Ninety days after a row reaches `synced`, `ignored`, or
+  `no_action`, its `raw_payload` is overwritten with `[REDACTED]`. The row, its
+  state, its attempt history and its extracted fields all survive; the original
+  message text does not, and it is not recoverable.
+
+That default is deliberate — `raw_payload` holds the full text of every message
+the bot has seen — but it is a data-handling policy, so decide it rather than
+inherit it. To change the window or turn it off:
+
+```sql
+-- A different window (the job body calls the function with its defaults).
+select cron.alter_job(
+  (select jobid from cron.job where jobname = 'redact_expired_payloads'),
+  command => $$select public.redact_expired_payloads(p_retention_days => 365)$$);
+
+-- Or disable retention entirely and keep payloads indefinitely.
+select cron.unschedule('redact_expired_payloads');
+```
+
+Dead-lettered and mid-flight rows are never redacted; the reasoning and the
+trade-off are in [operations.md](operations.md#payload-retention).
+
 ---
 
 ## 3. Configure HubSpot Custom Properties
@@ -244,3 +275,24 @@ TELEGRAM_BOT_WEBHOOK_SECRET="your_custom_webhook_secret" \
 Send a test message to your Telegram bot. You should see a successful run in the
 Supabase Edge Function logs, and the structured lead should appear in your
 HubSpot pipeline within seconds.
+
+Then confirm the pipeline agrees:
+
+```sql
+select * from public.inbox_pipeline_health;
+```
+
+Your test message should be counted under `synced` (or `no_action` / `ignored`,
+depending on what you sent). What you are checking for is that nothing is
+sitting in `pending` with a climbing `oldest_age_seconds` — that means the
+database is not reaching the worker, and the cause is almost always the Vault
+secrets in step 4. `docs/operations.md` covers reading this view, triaging
+`dead_letter` rows, and replaying them.
+
+Two knobs worth setting deliberately before you carry real traffic:
+
+- `WORKER_TIMEOUT_MS` (default `25000`) — the budget for a single row.
+- `WORKER_DRAIN_BUDGET_MS` (default `120000`) — how long one woken isolate keeps
+  draining the queue. This is what governs how fast a backlog clears after an
+  outage; it must stay under your platform's wall-clock ceiling for background
+  (`waitUntil`) tasks.

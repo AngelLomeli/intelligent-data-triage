@@ -4,6 +4,46 @@ This is the reference implementation of IDTP: a database-native inbox pipeline
 demonstrated end-to-end with Telegram (source), OpenAI (cognitive), and HubSpot
 (destination) adapters. The near-term direction:
 
+## Source coverage & ingest accountability
+
+**The largest open gap, and the recommended next release.** Everything else on
+this page is an improvement; this one is active data loss.
+
+`TelegramAdapter.normalizePayload` reads only `payload.message`, and only
+accepts a message carrying `text`, `caption`, `photo`, or `document`. The
+consequences are all silent:
+
+- A **video, voice, audio, animation, or video_note message with a caption** is
+  ingested, but `source_media_ref` only ever gets set from `photo` or `document`
+  — so the text syncs to the CRM and the media disappears with no log line.
+- The **same message without a caption** fails the content filter entirely: HTTP
+  200, no row, no trace.
+- **`media_group_id` appears nowhere in the codebase.** Telegram delivers an
+  album as N separate updates, typically with the caption on only the first. So
+  one album becomes N rows: each pays for its own OpenAI extraction, the
+  caption-less siblings score as noise and land in `ignored`, and their
+  attachments never reach the CRM. The idempotency key (`source_channel_id`,
+  `source_message_id`) is per-message, which is the wrong granularity for what a
+  user experiences as one lead.
+- `edited_message` is declared in the payload interface and never read.
+- Every other update type — `callback_query`, `channel_post`, `my_chat_member`,
+  reactions, polls — is silently 200'd.
+
+The compounding problem is that **nothing unsupported is persisted**. The
+ingestion boundary returns `{"success": true, "note": "Ignored event"}` and
+writes no row, so the loss is both unmeasurable and unrecoverable: unlike a
+dead-lettered row, there is nothing to redrive. This also violates the project's
+own rule (`.agents/AGENTS.md`: "avoid deleting rows; use terminal states for
+accurate observability") at the one hop where it is not currently applied.
+
+The cheap enabling fix is to persist every authenticated inbound update as a
+terminal row — an `unsupported` state, or `ignored` with a reason — before
+extending coverage. That converts unrecoverable loss into recoverable loss and
+produces the telemetry to decide which update types are actually worth
+supporting, rather than guessing. Media coverage and `media_group_id` grouping
+build on top of it; album grouping is the genuinely hard part, because Telegram
+sends no "album complete" signal and grouping therefore needs a debounce.
+
 ## Queue dispatch → pgmq
 
 The current release dispatches work with a hand-rolled state machine:
@@ -21,12 +61,66 @@ trail, and extraction cache stay exactly where they are, because pgmq is a
 queue, not a ledger. The current implementation is preserved in `main`'s history
 as the from-primitives reference.
 
+**Scoped against the extension, not the brochure.** Read against pgmq 1.5.1's
+own source (27 functions; `grep -ci 'dead.?letter|dlq'` returns 0), the delta is
+narrower than the paragraph above implies:
+
+- **There is no dead-lettering.** `pgmq.read` claims on
+  `where vt <= clock_timestamp()` with **no predicate on `read_ct`**, so a
+  poison message is redelivered forever until a consumer explicitly archives it.
+  The bounded-attempt guarantee this pipeline already has —
+  `coalesce(retry_count, 0) >= p_max_attempts` promoting a row to `dead_letter`
+  — would have to be reimplemented on top of pgmq, not inherited from it.
+- **It does not fix drain throughput.** That ceiling came from the consumer's
+  shape (one claim per wake-up), not the queue's, and was fixed here with a
+  drain loop. `pgmq.read_with_poll` is a nicer primitive for the same job, not a
+  different outcome.
+- **`pgmq.metrics()`** covers queue depth and message age — the backlog tile of
+  `inbox_pipeline_health`, and none of the failure analysis, which reads
+  `sync_error_log` on a table pgmq never sees.
+- **The real prize is the `vt` column**, which replaces the stale-`processing`
+  branch of the sweep with something better than an `updated_at` heuristic.
+
+Compare the claim CTEs side by side and the shape is already the same: ordered
+select, `for update skip locked`, counter incremented in the same `UPDATE`.
+
+Operational note: pgmq is present-but-uninstalled on the Supabase Postgres
+image, and there is **no `pgmq_public` schema** — that PostgREST wrapper comes
+from a dashboard toggle, outside `supabase db push`, which conflicts with
+`docs/deployment.md`'s promise that the whole schema lands via push. Expect to
+hand-write `SECURITY DEFINER` wrappers.
+
 ## Pluggable intelligence layer
 
 The `CognitiveAdapter` interface already isolates the LLM. Planned: an Anthropic
 adapter and a configurable base URL on the OpenAI adapter (enabling any
 OpenAI-compatible endpoint), so the extraction layer is demonstrably not
 vendor-locked.
+
+**Prerequisite: the extraction type has to come out of the OpenAI adapter
+first.** The interfaces are generic, but the wiring is not — `LeadExtraction` is
+declared in `implementations/openai.ts`, and:
+
+- `hubspot.ts` imports it from there and declares
+  `implements DestinationAdapter<LeadExtraction>`, so the destination is
+  compile-time coupled to the cognitive implementation.
+- `event-worker/index.ts` pins the same type in its own signature
+  (`cognitive: CognitiveAdapter<LeadExtraction>`), imports `isLeadExtraction`,
+  and its routing policy (`evaluateEventSyncState`) reads `triage_category` and
+  `confidence_score` — so the engine knows the extraction schema and owns the
+  business rules that interpret it.
+
+A second cognitive adapter dropped in today would either re-export
+`LeadExtraction` from `openai.ts` or force an edit to `hubspot.ts`, which
+defeats the point of the exercise. The work is to lift the extraction type, its
+runtime guard, and the routing policy into a domain module that all three
+adapters depend on and none of them owns.
+
+Note also that adapters are selected by direct import and `new` in both
+entrypoints (commented `// Static Dependency Injection`). That is honest DI for
+testability, not runtime pluggability: there is no registry or factory, and
+swapping any leg is a code edit plus a redeploy. Worth saying plainly rather
+than letting "pluggable" over-promise.
 
 The OpenAI SDK is on `openai@6` (resolved 6.45.0). The v6 major drops
 `node-fetch` for builtin `fetch` and ships zero dependencies, which suits the
@@ -49,6 +143,61 @@ synthesizes a real `Response` on network-layer errors, and the unused
 `@supabase/server` import mapping was removed. New rough edges should be tracked
 here as they are found.
 
+### Resolved: exhausted rows died invisibly, and recovery drained at ~60 rows/hour
+
+Two defects that contradicted the README's own claims, neither of which the
+roadmap had identified.
+
+A row reaching `retry_count = 5` left the sweep predicate and stayed in `failed`
+forever — no view, no counter, no replay path. `failed` meant both "will be
+retried" and "permanently dead", and that ambiguity is exactly what made the
+dead rows invisible. Worse, a row that exhausted its budget while stranded in
+`processing` was equally dead but indistinguishable from one still being worked.
+There were zero database views in the project; the only triage surface was
+ad-hoc SQL in `supabase/snippets/`.
+
+Separately, the sweep requeued at most 10 rows and sent exactly one wake-up,
+while a worker isolate claimed `MAX_BATCH_SIZE` (5) once and returned. A backlog
+therefore drained at ~5 rows per 5-minute sweep — roughly 60 rows/hour, so a
+ten-minute outage during a busy window took hours to clear, silently.
+
+The fix is a `dead_letter` terminal state written by the sweep alone, a
+`redrive_count` column that survives the `retry_count` reset a replay performs,
+`public.sweep_stale_events()` (the sweep lifted out of the anonymous
+`cron.schedule` string, which is why it had no test coverage — the suite
+simulated it with a hand-written `UPDATE`), `public.redrive_dead_letters()`, the
+`inbox_pipeline_health` and `inbox_dead_letters` views, and a deadline-bounded
+drain loop in the worker.
+
+Three smaller defects fell out of the same rewrite. The eligibility predicate no
+longer filters on `retry_count`, which closed a NULL hole (`retry_count < 5` is
+NULL-false, so a NULL-counter row was swept by neither the sweep nor — with its
+`coalesce` — `claim_pending_events`) and let exhausted rows be promoted instead
+of silently excluded. The claim is now `order by created_at`, closing a
+starvation gap the previous note had judged self-limiting; that reasoning
+assumed requeued rows leave the predicate immediately, which stops being true
+once the worker falls behind and unclaimed rows re-enter it every five minutes.
+And the redundant leading `sync_status in (...)` is load-bearing: without it the
+planner cannot prove the partial index applies and falls back to a BitmapOr that
+materializes and sorts the whole eligible set — 16.8 ms and scaling with the
+backlog, against 0.057 ms and constant, measured at 50k rows.
+
+Pinned by ten integration tests in `recovery.test.ts`, the first SQL-lifecycle
+coverage in the suite. Both drain tests were verified failing against the
+previous worker.
+
+A review pass before merge caught two more, both in the new code. The drain
+loop's budget check ran before the first claim, so a `WORKER_DRAIN_BUDGET_MS`
+below `WORKER_TIMEOUT_MS` made the worker answer every wake-up by doing nothing
+— reachable just by raising the row timeout past the drain default, and silent
+except for one info log. One batch per wake-up is now a floor, which also makes
+the change a strict superset of the previous behavior however the budget is set.
+And `redrive_dead_letters` took a single nullable `p_ids` where null meant
+"all", so redriving from a filter that matched no rows replayed the entire
+dead-letter queue (`array_agg` over zero rows is null); it is now two overloads,
+and the targeted one needs no null handling because `id = any(null)` and
+`id = any('{}')` both select nothing.
+
 ### Open: no rate limit on the uncredentialed Telegram→OpenAI path
 
 Telegram webhook auth (the shared secret token) proves a request came from
@@ -59,6 +208,39 @@ group is one enthusiastic (or malicious) sender away from an unbounded OpenAI
 bill. Pre-GA, add per-sender rate limiting and a global daily extraction cap; if
 the bot isn't meant to be open, an allowlist of permitted Telegram chat IDs is
 the stronger fix.
+
+### Open: Storage attachments have no retention
+
+`redact_expired_payloads()` covers `raw_payload`, but the objects in the
+`event_attachments` bucket are never cleaned up, and their signed URLs are
+issued with a one-year TTL. `docs/costs.md` already names a bucket retention
+policy as the lever if storage cost ever matters; the reason it wasn't built
+alongside payload redaction is mechanical, not an oversight — deleting rows from
+`storage.objects` in SQL orphans the backing files, so correct deletion has to
+go through the Storage API. That means a scheduled function rather than a
+`pg_cron` job, which is a different unit of work.
+
+Note the coupling: the one-year signed-URL TTL was chosen on the assumption that
+a retention policy would exist. Until one does, an attachment and a bearer link
+to it both live indefinitely.
+
+### Open: no deploy automation or release tagging
+
+Deploy is the six-step manual runbook in `docs/deployment.md`; `.github/` holds
+a single `ci.yml` with two test jobs and no deploy step. There is no staging
+project and no promotion path — the only environment axis is the `ENVIRONMENT`
+variable, used in exactly one place to rewrite local Storage URLs.
+
+The most consequential unautomated step is that `INTERNAL_WEBHOOK_SECRET` (an
+Edge Function secret) must equal the `event_worker_token` Vault secret, and
+nothing verifies the equality: `worker_dispatch_config()` only checks that both
+secrets are present and non-blank. A mismatch stalls the pipeline silently, with
+the worker 401ing every wake-up while the database keeps sending them. A
+post-deploy check that proves the two agree — rather than that both exist —
+would close the gap that guide currently papers over with a warning.
+
+Separately, `CHANGELOG.md` is written to Keep a Changelog against SemVer and
+there are no git tags at all, so nothing has ever been released under a version.
 
 ### Resolved: `withTimeout` double-executed PostgREST builders
 
