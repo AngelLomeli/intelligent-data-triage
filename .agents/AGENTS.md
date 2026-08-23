@@ -96,6 +96,22 @@ logger({
   `revoke ... from public, anon, authenticated` and a grant to `service_role`;
   the default ACL happens to withhold `select` today, but that depends on which
   role applies the migration.
+- **The ingestion boundary records what it cannot process; it does not drop
+  it.** A source adapter returns `discard` only when there is genuinely nothing
+  to record — an empty or unparseable body, traffic refused by the allowlist, or
+  an update with no stable idempotency key. Anything recognized as a real
+  inbound event but not turnable into a work item is `record`, which persists it
+  as `unsupported` with a machine-readable reason. Collapsing "cannot process"
+  and "nothing here" into one return value is what made ingest loss invisible: a
+  dropped update leaves nothing to count and nothing to replay, unlike a dead
+  letter.
+- **Adding a `sync_status` value means touching four places, not one.** The
+  CHECK constraint, the `inbox_pipeline_health` `VALUES` list (states are
+  enumerated so a state with no rows still reports zero — one missing from the
+  list is invisible), the `redact_expired_payloads` state list if the state is
+  terminal (or its payloads are retained forever), and the `on_event_inserted`
+  trigger's `WHEN` clause if rows can be born in it. Each of these fails
+  silently rather than loudly.
 
 ## 4. Edge Function Architecture
 

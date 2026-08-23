@@ -115,10 +115,10 @@ select jobname, schedule from cron.job;
 - `requeue_stale_events` (every 5 minutes) — the recovery sweep. It requeues
   stale rows and promotes attempt-exhausted ones to `dead_letter`.
 - `redact_expired_payloads` (daily, 03:17 UTC) — **retention, and it destroys
-  data by design.** Ninety days after a row reaches `synced`, `ignored`, or
-  `no_action`, its `raw_payload` is overwritten with `[REDACTED]`. The row, its
-  state, its attempt history and its extracted fields all survive; the original
-  message text does not, and it is not recoverable.
+  data by design.** Ninety days after a row reaches `synced`, `ignored`,
+  `no_action`, or `unsupported`, its `raw_payload` is overwritten with
+  `[REDACTED]`. The row, its state, its attempt history and its extracted fields
+  all survive; the original message text does not, and it is not recoverable.
 
 That default is deliberate — `raw_payload` holds the full text of every message
 the bot has seen — but it is a data-handling policy, so decide it rather than
@@ -289,10 +289,33 @@ database is not reaching the worker, and the cause is almost always the Vault
 secrets in step 4. `docs/operations.md` covers reading this view, triaging
 `dead_letter` rows, and replaying them.
 
-Two knobs worth setting deliberately before you carry real traffic:
+Then check what the boundary could not process:
+
+```sql
+select * from public.inbox_unsupported_summary order by row_count desc;
+```
+
+An empty result means every update the bot received became a work item. Rows
+here are not errors — they are inbound traffic the source adapter cannot yet
+represent, recorded so the gap is countable instead of silent. See
+`docs/operations.md` for what each reason means.
+
+Three knobs worth setting deliberately before you carry real traffic:
 
 - `WORKER_TIMEOUT_MS` (default `25000`) — the budget for a single row.
 - `WORKER_DRAIN_BUDGET_MS` (default `120000`) — how long one woken isolate keeps
   draining the queue. This is what governs how fast a backlog clears after an
   outage; it must stay under your platform's wall-clock ceiling for background
   (`waitUntil`) tasks.
+- `TELEGRAM_ALLOWED_CHAT_IDS` (unset by default, meaning **open**) — the chats
+  this bot will accept traffic from. The webhook secret proves a request came
+  from Telegram; it does not prove the sender may spend your OpenAI budget.
+  Unless the bot is genuinely meant to serve any chat that adds it, set this:
+
+  ```bash
+  supabase secrets set TELEGRAM_ALLOWED_CHAT_IDS="-1001234567890,987654321"
+  ```
+
+  An unlisted chat is refused before anything is persisted or extracted. Note
+  this bounds _who_ can spend, not how much — there is no per-sender rate limit
+  and no daily extraction cap yet ([ROADMAP.md](../ROADMAP.md)).

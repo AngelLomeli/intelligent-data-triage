@@ -77,8 +77,16 @@ deno task test:integration
 - **Ingestion Unit Tests:** Rejects unauthorized webhooks, rejects bloated
   payloads (by `Content-Length`, and by a streamed byte cap for a chunked body
   that carries no `Content-Length`), coerces 64-bit user/chat identifiers
-  cleanly, ignores edited messages gracefully, and correctly acknowledges unique
-  constraint violations (idempotency).
+  cleanly, and correctly acknowledges unique constraint violations
+  (idempotency). Ingest accountability is pinned here too: an edited message, an
+  unknown update type, and a message with neither text nor media each become an
+  `unsupported` row carrying the reason rather than a silent 200; an update with
+  no `update_id` is discarded because there is no stable idempotency key for it;
+  a captioned video carries its `source_media_ref` (previously only `photo` and
+  `document` did); a caption-less voice note persists with an empty
+  `raw_payload`, the signal the worker reads to skip extraction; and the chat
+  allowlist refuses an unlisted chat **before** any insert, while admitting a
+  listed one.
 - **Telegram Adapter Unit Tests:** `fetchMediaStream` retries transient Telegram
   failures (429/5xx) and throws once backoff is exhausted so the row fails and
   the bounded retry redoes the transfer, while permanent refusals (an
@@ -127,6 +135,13 @@ deno task test:integration
   reset, `redrive_count` incremented and `sync_error_log` preserved, while a
   redrive targeting an empty selection replays nothing; retention redacts
   finished payloads only, leaving mid-flight and dead-lettered rows intact; and
-  the health view reports every status including the ones with no rows.
+  the health view reports every status including the ones with no rows. The
+  ingest-accountability states are covered on the same path: an `unsupported`
+  row is never claimed and never consumes an attempt, its payload _is_ redacted
+  by retention (unlike a dead letter, nothing will reprocess it), and
+  `inbox_unsupported_summary` groups coverage gaps by reason. A media-only event
+  finishes in `no_action` with its attachment transferred and **no** cognitive
+  call — that one fails against the previous worker with "extraction was called
+  for an event with no text".
 
 For current test counts and how to run each tier, see [testing.md](testing.md).

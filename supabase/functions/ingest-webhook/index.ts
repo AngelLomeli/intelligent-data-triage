@@ -1,7 +1,10 @@
 import "@supabase/functions-js/edge-runtime.d.ts";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { TelegramAdapter } from "../_shared/adapters/implementations/telegram.ts";
-import type { NormalizedEvent } from "../_shared/adapters/types.ts";
+import type {
+  NormalizationResult,
+  NormalizedEvent,
+} from "../_shared/adapters/types.ts";
 import type { Database } from "../_shared/database.types.ts";
 import {
   DB_TIMEOUT_ERROR,
@@ -55,33 +58,58 @@ async function readBodyCapped(req: Request, maxBytes: number): Promise<string> {
 type AppConfig = {
   telegramBotWebhookSecret: string;
   telegramBotToken: string;
+  telegramAllowedChatIds: string[];
   supabaseUrl: string;
   supabaseServiceRoleKey: string;
 };
+
+/**
+ * Parses the comma-separated allowlist. An unset or blank value yields an empty
+ * list, which the adapter reads as "open" — the pre-existing behavior, so an
+ * upgrade cannot silently start refusing a working deployment's traffic.
+ */
+function parseAllowedChatIds(raw: string): string[] {
+  return raw.split(",").map((id) => id.trim()).filter((id) => id.length > 0);
+}
 
 function getConfig(): AppConfig {
   return {
     telegramBotWebhookSecret: Deno.env.get("TELEGRAM_BOT_WEBHOOK_SECRET") ?? "",
     telegramBotToken: Deno.env.get("TELEGRAM_BOT_TOKEN") ?? "",
+    telegramAllowedChatIds: parseAllowedChatIds(
+      Deno.env.get("TELEGRAM_ALLOWED_CHAT_IDS") ?? "",
+    ),
     supabaseUrl: Deno.env.get("SUPABASE_URL") ?? "",
     supabaseServiceRoleKey: Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "",
   };
 }
 
+/**
+ * @param syncStatus `pending` for an actionable event, `unsupported` for one
+ * recorded only so the gap is measurable. `unsupported` is terminal at birth:
+ * the insert trigger fires only for `pending`, so these rows never wake a
+ * worker and are never claimed.
+ * @param reason Machine-readable token stored in `sync_error_log`, the column
+ * `inbox_unsupported_summary` groups by. Null for actionable events.
+ */
 async function insertEvent(
   supabaseAdmin: SupabaseClient<Database>,
   event: NormalizedEvent,
   dbTimeoutMs: number,
+  syncStatus: "pending" | "unsupported" = "pending",
+  reason: string | null = null,
 ): Promise<Response> {
   logger({
     level: "info",
     service: "Ingest_Database",
     message: `Inserting event into DB for actor ${event.source_actor_id}`,
+    context: { syncStatus, reason },
   });
 
   const insertPayload = {
     ...event,
-    sync_status: "pending",
+    sync_status: syncStatus,
+    sync_error_log: reason,
   };
 
   try {
@@ -192,6 +220,7 @@ export default {
     const sourceAdapter = new TelegramAdapter(
       config.telegramBotWebhookSecret,
       config.telegramBotToken,
+      config.telegramAllowedChatIds,
     );
 
     const authResult = sourceAdapter.authenticate(req);
@@ -243,9 +272,9 @@ export default {
     // Every other boundary in this handler is wrapped; an adapter throw here
     // would otherwise become an unhandled 500 and put Telegram into a
     // redelivery loop for a payload that can never succeed.
-    let event: NormalizedEvent | null;
+    let result: NormalizationResult;
     try {
-      event = await sourceAdapter.normalizePayload(rawBody);
+      result = await sourceAdapter.normalizePayload(rawBody);
     } catch (err: unknown) {
       logger({
         level: "error",
@@ -257,12 +286,18 @@ export default {
         status: 400,
       });
     }
-    if (!event) {
+
+    // The only outcome that leaves no trace. Everything the adapter recognized
+    // as an inbound event gets a row below, even when it cannot be processed.
+    if (result.kind === "discard") {
+      logger({
+        level: "info",
+        service: "Ingest_Webhook",
+        message: "Update discarded without persistence.",
+        context: { reason: result.reason },
+      });
       return new Response(
-        JSON.stringify({
-          success: true,
-          note: "Ignored event (unsupported or edited)",
-        }),
+        JSON.stringify({ success: true, note: `Discarded: ${result.reason}` }),
         { status: 200 },
       );
     }
@@ -283,6 +318,12 @@ export default {
       config.supabaseServiceRoleKey,
     );
 
-    return await insertEvent(supabaseAdmin, event, CONFIG.DB_TIMEOUT_MS);
+    return await insertEvent(
+      supabaseAdmin,
+      result.event,
+      CONFIG.DB_TIMEOUT_MS,
+      result.kind === "record" ? "unsupported" : "pending",
+      result.kind === "record" ? result.reason : null,
+    );
   },
 };

@@ -27,15 +27,23 @@ the operational footprint small by relying only on PostgreSQL and Supabase
 primitives while still providing durable ingestion, retry handling, idempotency,
 and crash recovery.
 
-Rather than introducing a dedicated message broker, IDTP stores every inbound
-webhook as a durable inbox record in PostgreSQL. Each record progresses through
-a state machine (pending → processing → synced, failed, ignored, no_action, or
-dead_letter). Records remain durable in the inbox throughout their lifecycle.
-Failed and stale `processing` records are periodically reclaimed by the recovery
-loop, providing broker-like retry semantics while keeping the architecture
-entirely database-native. A record that exhausts its attempt budget lands in
-`dead_letter`, where it is visible in `inbox_dead_letters` and replayable with
-`redrive_dead_letters()` rather than disappearing into an ambiguous `failed`.
+Rather than introducing a dedicated message broker, IDTP stores every
+authenticated inbound update as a durable inbox record in PostgreSQL. Each
+record progresses through a state machine (pending → processing → synced,
+failed, ignored, no_action, dead_letter, or unsupported). Records remain durable
+in the inbox throughout their lifecycle. Failed and stale `processing` records
+are periodically reclaimed by the recovery loop, providing broker-like retry
+semantics while keeping the architecture entirely database-native. A record that
+exhausts its attempt budget lands in `dead_letter`, where it is visible in
+`inbox_dead_letters` and replayable with `redrive_dead_letters()` rather than
+disappearing into an ambiguous `failed`.
+
+An update the source adapter cannot turn into a work item is **not** dropped: it
+lands in `unsupported`, a terminal state carrying the reason it was not
+processed. That keeps the guarantee above honest at the one hop where it used to
+fail — a dropped update left nothing to count and nothing to replay, unlike a
+dead letter. `inbox_unsupported_summary` ranks those gaps by volume, which is
+how coverage gets prioritized by evidence rather than guesswork.
 
 ```text
   Telegram
@@ -97,12 +105,13 @@ run. Full methodology, scenarios, and sources in [docs/costs.md](docs/costs.md).
 This release is the database-native reference implementation. The near-term
 direction, in priority order, is in [ROADMAP.md](ROADMAP.md):
 
-1. **Source coverage & ingest accountability** — the ingestion boundary handles
-   one Telegram update type and silently drops the rest, including media it
-   cannot represent. Unlike a dead-lettered row, a dropped update leaves nothing
-   to replay. This is the next release.
-2. **Spend and abuse bounds** — there is no per-sender rate limit and no daily
-   extraction budget on the uncredentialed Telegram→OpenAI path.
+1. **Album grouping** — Telegram delivers a multi-photo post as N separate
+   updates, typically with the caption on only the first, and sends no "album
+   complete" signal. Grouping them needs a debounce and a coarser idempotency
+   key than one row per message.
+2. **Spend bounds beyond the allowlist** — `TELEGRAM_ALLOWED_CHAT_IDS` bounds
+   _who_ can spend budget, but there is still no per-sender rate limit and no
+   global daily extraction cap.
 3. **Queue dispatch → pgmq** — reasoning in
    [docs/pgnet_vs_cdc.md](docs/pgnet_vs_cdc.md), scoped against what the
    extension actually ships in [ROADMAP.md](ROADMAP.md).

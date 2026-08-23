@@ -43,9 +43,44 @@ Two signals matter:
 | `no_action`   | yes      | Processed successfully; the category intentionally produces no CRM record.  |
 | `failed`      | no       | An attempt failed. Still under the cap, so the sweep will retry it.         |
 | `dead_letter` | yes      | Exhausted five attempts. Will never be retried without intervention.        |
+| `unsupported` | yes      | Recorded at ingest; the adapter could not turn it into a work item.         |
 
 `failed` is transient by design — a row sitting there is mid-retry, not lost.
 `dead_letter` is where you look for actual losses.
+
+`unsupported` is not a failure — nothing went wrong, and no attempt was ever
+made. It is written by the ingestion boundary, never by the worker, and never
+claimed (`claim_pending_events` takes only `pending`), so these rows cost
+nothing beyond storage. A growing count is a statement about **coverage**, not
+health: it means real traffic is arriving that the source adapter cannot yet
+represent.
+
+## Which updates are being dropped
+
+```sql
+select * from public.inbox_unsupported_summary order by row_count desc;
+```
+
+This is the worklist for what to support next, ranked by how often it actually
+happens in your deployment rather than by guesswork. Typical reasons:
+
+| Reason                           | What it means                                             |
+| -------------------------------- | --------------------------------------------------------- |
+| `unsupported_update_type:<type>` | A whole Telegram update type nothing reads (e.g. a poll). |
+| `unsupported_message_content`    | A message with neither text nor any media we can fetch.   |
+| `malformed_message_identity`     | A message missing `message_id`, `from.id`, or `chat.id`.  |
+
+The payload is kept, so once coverage lands you can decide whether to backfill
+by reprocessing those rows. Note the retention job redacts these after 90 days
+like any other finished row — if you intend to replay them, do it inside that
+window.
+
+One case is deliberately _not_ recorded: an update carrying no `update_id`. That
+is the only identity available for a message-less update, and without it a
+redelivery would insert a duplicate row every time, so it is discarded and
+logged instead. Traffic refused by `TELEGRAM_ALLOWED_CHAT_IDS` is also discarded
+rather than persisted — recording it would hand an unlisted sender a write
+amplifier.
 
 ## Triaging dead letters
 
@@ -200,6 +235,13 @@ Two carve-outs, both deliberate:
   add `'dead_letter'` to the state list in `redact_expired_payloads` — but
   triage and redrive them first, because after redaction a failed extraction can
   never be repeated.
+
+`unsupported` rows **are** covered, deliberately: nothing will ever reprocess
+one from its payload, so there is no recoverability being traded away, and they
+are the highest-volume payloads in the table. The row, its coordinates and its
+reason survive redaction, which is everything the coverage summary needs. The
+consequence to know about: if you plan to backfill an update type once you
+support it, the raw bodies are only there for 90 days.
 
 Attachments in the `event_attachments` bucket are **not** covered. Deleting rows
 from `storage.objects` in SQL orphans the underlying files; correct deletion
